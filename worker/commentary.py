@@ -518,11 +518,22 @@ def sentences(text):
     return [s for s in SENT_SPLIT.split(text or "") if s.strip()]
 
 
+# 12-01 블로그 요청: 10 이하 정수라도 포인트 · 원 · 달러 같은 단위가 붙으면 검사한다 ('3%'는 원래 % 종류라 검사됨).
+# '3거래일' · '2곳'처럼 세는 말은 지금처럼 보지 않는다
+UNIT_INT = re.compile(r"(?<![\d.,])(\d{1,2})\s*(?:포인트|pt|p(?![A-Za-z])|원|달러|엔|위안|유로|센트|bp|베이시스)")
+
+
+def small_count(text, kind, v):
+    """보지 않는 작은 수인가: 10 이하 정수이고 단위(포인트 · 원 · 달러 …)가 붙지 않음."""
+    return (kind == "n" and v <= 10 and v == int(v)
+            and int(v) not in {int(x) for x in UNIT_INT.findall(text or "")})
+
+
 def bad_number(text, have):
-    """문장의 숫자 중 재료(방송 요약 · 묶음)에 없는 것. 10 이하 정수(개수 · 순서)는 보지 않는다."""
+    """문장의 숫자 중 재료(방송 요약 · 묶음)에 없는 것. 단위 없는 10 이하 정수(개수 · 순서)는 보지 않는다."""
     import summarize
     for kind, v in summarize._vals(text, hedge_check.KO_NUM, hedge_check.KO_UNIT, skip_dates=True):
-        if kind == "n" and v <= 10 and v == int(v):
+        if small_count(text, kind, v):
             continue
         if not any(k == kind and abs(v - s) <= max(abs(s), 1e-9) * 0.02 for k, s in have):
             return f"{v:g}{'%' if kind == '%' else ''}"
@@ -1470,12 +1481,114 @@ def raw_number_problem(s, ctx):
     def has(v, kind, xs):
         return any(k == kind and abs(v - x) <= max(abs(x), 1e-9) * 0.02 for k, x in xs)
     for kind, v in summarize._vals(s, hedge_check.KO_NUM, hedge_check.KO_UNIT, skip_dates=True):
-        if (kind == "n" and v <= 10 and v == int(v)) or has(v, kind, raw["brief"]):
+        if small_count(s, kind, v) or has(v, kind, raw["brief"]):
             continue   # 작은 정수는 안 봄 · 묶음 숫자는 블로그가 대조
         vids = [n for n, xs in raw["videos"].items() if has(v, kind, xs)]
         if vids and not any(raw["subs"][n] is None or has(v, kind, raw["subs"][n]) for n in vids):
             return f"{v:g}{'%' if kind == '%' else ''}"
     return None
+
+
+# ---------- 묶음 칸 대조 (12-01 블로그 요청) ----------
+# 블로그 발행기는 지수 줄 · 업종 표만 대조한다. 본문의 숫자는 '묶음 어딘가에 있는 숫자'면 통과해서
+# 다른 종목 값을 붙이거나 오름 · 내림이 뒤집혀도 몰랐다 → 지수 · 업종 · 종목 이름 뒤에 붙은 등락은 그 칸 값과 부호까지 맞아야 한다.
+# 묶음에 그 칸이 없는 이름(방송에만 나온 종목)은 여기서 보지 않는다 (재료 · 자막 대조 그대로)
+FIELD_TAG = "[묶음 칸] "
+FIELD_LOG_UNTIL = "2026-12-07"   # 이날까지(첫 일주일) 걸린 문장 수와 고쳐 쓴 결과를 쓰는 과정(trials)에 따로 남긴다
+INDEX_ALIAS = {"나스닥 종합": ["나스닥"], "나스닥 종합지수": ["나스닥"], "다우존스": ["다우"], "S&P 500": ["S&P500", "S&P"],
+               "러셀 2000": ["러셀"]}
+FIELD_NUM = re.compile(r"(?<![\w.,])([+\-−▲▼]?)\s?(\d[\d,]*(?:\.\d+)?)\s*(%p|%|퍼센트|포인트|pt)?")
+_FILL = r"^\s*(?:넘게|가까이|안팎|이상|가량|정도|씩|대|나|이나|가|이|씩이나)?\s*"
+UP_AFTER = re.compile(_FILL + r"(?:올|오른|오르|상승|급등|뛰|뛴|반등|강세|치솟|오름)")
+DOWN_AFTER = re.compile(_FILL + r"(?:내리|내린|내렸|내려|내림|하락|급락|떨어|빠지|빠진|빠졌|밀리|밀린|밀렸|약세|후퇴|주저앉|미끄러)")
+CLOSE_AFTER = re.compile(r"^\s*(?:포인트|pt)?\s*(?:에|로|으로|선에서)\s*(?:마감|장을 마|거래를 마|마쳤|끝났|끝냈)")
+
+
+def field_entries(ctx):
+    """묶음 close의 지수 · 업종 · 종목 → [(이름, {label, chg, close})]. 긴 이름부터 (에코프로비엠이 에코프로보다 먼저)."""
+    if hasattr(ctx, "_fields"):
+        return ctx._fields
+    close = (ctx.briefing or {}).get("close") or {}
+    out = []
+
+    def add(names, label, x):
+        try:
+            chg = float(x.get("chg_pct"))
+        except (TypeError, ValueError):
+            return
+        try:
+            lvl = float(x.get("close")) if x.get("close") is not None else None
+        except (TypeError, ValueError):
+            lvl = None
+        e = {"label": label, "chg": chg, "close": lvl}
+        for n in dict.fromkeys(" ".join(str(n).split()) for n in names if n):
+            if len(n) >= 2:
+                out.append((n, e))
+    for x in close.get("indices") or []:
+        nm = str(x.get("name") or "").strip()
+        add([nm, nm.replace(" ", ""), *INDEX_ALIAS.get(nm, [])], nm, x)
+    for x in close.get("sectors") or []:
+        nm = str(x.get("name") or "").strip()
+        add([nm], f"{nm} 업종", x)
+    for x in close.get("movers") or []:
+        nm, t = str(x.get("name") or "").strip(), str(x.get("ticker") or "").strip().upper()
+        add([nm, t if re.fullmatch(r"[A-Z][A-Z.]{1,5}", t) else ""], nm or t, x)
+    out.sort(key=lambda p: len(p[0]), reverse=True)
+    ctx._fields = out
+    return out
+
+
+def field_number_problem(s, ctx):
+    """지수 · 업종 · 종목 이름 바로 뒤 숫자가 묶음 그 칸 값(등락률 · 마감 지수 · 포인트)과 다르거나 부호가 반대면 그 까닭."""
+    fields = field_entries(ctx)
+    if not fields:
+        return None
+    spans = []   # (시작, 끝, 칸) — 이름이 겹치면 긴 것만
+    for name, e in fields:
+        for m in re.finditer(rf"(?<![가-힣A-Za-z0-9&]){re.escape(name)}", s):
+            if not any(a < m.end() and m.start() < b for a, b, _ in spans):
+                spans.append((m.start(), m.end(), e))
+    if not spans:
+        return None
+    spans.sort(key=lambda x: x[0])
+    for m in FIELD_NUM.finditer(s):
+        sign, num, unit = m.group(1), m.group(2), (m.group(3) or "")
+        if unit == "%p" or any(a <= m.start(2) < b for a, b, _ in spans):   # '%p' · 'S&P 500'의 500은 등락이 아님
+            continue
+        before = [x for x in spans if x[1] <= m.start()]
+        if not before or m.start() - before[-1][1] > 40:
+            continue
+        e = before[-1][2]
+        v = float(num.replace(",", ""))
+        after = s[m.end():m.end() + 14]
+        way = (1 if sign in "+▲" and sign else -1 if sign in "-−▼" and sign else
+               1 if UP_AFTER.search(after) else -1 if DOWN_AFTER.search(after) else 0)
+        chg = e["chg"]
+        if unit in ("%", "퍼센트"):
+            if not way:   # 방향 말 없는 %는 등락이 아닐 수 있다 ('매출 20%')
+                continue
+            if abs(v - abs(chg)) > max(0.051, abs(chg) * 0.02):
+                return f"{FIELD_TAG}{e['label']} 등락은 묶음에서 {_move(chg)}인데 글에는 {num}%"
+        elif unit in ("포인트", "pt"):
+            if not way or not e["close"] or not chg:
+                continue
+            pts = e["close"] - e["close"] / (1 + chg / 100)
+            if abs(v - abs(pts)) > max(0.6, abs(pts) * 0.02):
+                return f"{FIELD_TAG}{e['label']} 등락폭은 묶음 값으로 약 {abs(pts):,.2f}포인트인데 글에는 {num}포인트"
+        elif e["close"] and v >= 100 and CLOSE_AFTER.search(after):
+            if abs(v - e["close"]) > e["close"] * 0.002:
+                return f"{FIELD_TAG}{e['label']} 마감은 묶음에서 {e['close']:,.2f}인데 글에는 {num}"
+            continue
+        else:
+            continue
+        if way and round(chg, 2) and (way > 0) != (chg > 0):
+            return f"{FIELD_TAG}{e['label']}{josa(e['label'], '은')} 묶음에서 {_move(chg)}인데 글에는 반대 방향"
+    return None
+
+
+def field_hits(found):
+    """story_problems 결과 중 묶음 칸 대조에 걸린 문장들 (로그용)."""
+    return [x for x, _, pr in found if any(y.startswith(FIELD_TAG) for y in pr)]
 
 
 def story_replace(out, old, new):
@@ -1494,10 +1607,15 @@ def story_problems(out, ctx):
     prose = {x for x, title in units if not title}   # 문장으로 쓰는 칸만 '-습니다'체를 본다 (관전 포인트 · 표는 구절)
     ctx.kr_orgs = korean_orgs([unmark(x) for x in prose], ctx)   # 11-20: 같은 소속 국내 사람이 둘 이상인지
     units += [(x, False) for x in out["checks"]] + [(x["check"], False) for x in out["sectors"]]
+    lists = set(out["checks"]) | {x["check"] for x in out["sectors"]}   # 관전 포인트 · 업종 표 구절 (묶음 칸 대조는 안 함)
     found = []
     for s, title in units:
         mark, s = s, unmark(s)   # 28절: 검사는 강조 표시를 뗀 글로. 걸린 문장은 원래(표시 있는) 글로 돌려준다
         p = sentence_problems(s, ctx, title, STORY_FORBIDDEN)
+        if mark not in lists:   # 12-01: 지수 · 업종 · 종목 이름 뒤 숫자는 묶음 그 칸 값 · 부호와 맞아야 한다
+            x = field_number_problem(s, ctx)
+            if x:
+                p.append(x)
         if not any(x.startswith("재료에 없는 숫자") for x in p):
             x = raw_number_problem(s, ctx)
             if x:
@@ -1624,9 +1742,12 @@ def story_compose(day, slot, items, briefing, model=None, log=print, deadline=No
             raw = call(prompt, "이어 쓰는 글")
             out = story_ok(story_out(raw, ctx))
             found = story_problems(out, ctx)
+            trail, extra = [("처음", field_hits(found))], 0   # 12-01 묶음 칸 대조: 첫 일주일 걸린 문장 수 · 고쳐 쓴 결과를 남긴다
             for turn in (1, 2):   # 문단 첫 문장이 빠지면 글이 끊기므로 두 번까지 고쳐 쓰게 한다 (11-17 시험)
                 if not found:
                     break
+                if all(all(y.startswith(FIELD_TAG) for y in pr) for _, _, pr in found):
+                    extra += 1   # 묶음 칸 대조가 아니었으면 부르지 않았을 고쳐 쓰기
                 log(f"  {cur}: 걸린 문장 {len(found)}개 → 그 문장만 고쳐 쓰게 함 ({turn}번째)")
                 for x, _, pr in found:
                     log(f"    - {' · '.join(pr)}:", f"{near_numbers(x, ctx)} {x}")
@@ -1640,6 +1761,14 @@ def story_compose(day, slot, items, briefing, model=None, log=print, deadline=No
                     break
                 raw, out = raw2, out2
                 found = story_problems(out, ctx)
+                trail.append((f"{turn}번째 고쳐 쓰기 뒤", field_hits(found)))
+            if day <= FIELD_LOG_UNTIL and any(xs for _, xs in trail):
+                log("  묶음 칸 대조: " + " → ".join(f"{w} {len(xs)}문장" for w, xs in trail)
+                    + (" (남은 문장은 뺌 · 제목이면 처음부터 다시 씀)" if trail[-1][1] else " (고쳐 써서 모두 풀림)")
+                    + f" · 이 검사 때문에 늘어난 고쳐 쓰기 호출 {extra}번")
+                for w, xs in trail:
+                    for x in xs:
+                        log(f"    묶음 칸 대조 [{w}]:", x)
             for x, _, pr in found:
                 if all(y.startswith(SOFT) for y in pr):
                     log(f"    그대로 둠 ({' · '.join(pr)}):", x)
