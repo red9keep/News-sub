@@ -47,6 +47,10 @@ on:
         type: choice
         options: ["", "1", "2"]
         default: ""
+      recheck:
+        description: "지난 시험(dry) 글을 모델 없이 묶음 칸 대조만 다시 (12-01, 호출 0)"
+        type: boolean
+        default: false
       scheduled:
         description: "바깥 예약기용 (사람은 끄고 쓴다)"
         type: boolean
@@ -84,6 +88,7 @@ jobs:
           [ "$STORY" = "true" ] && args="$args --story"
           [ -n "$MODEL" ] && args="$args --model $MODEL"
           [ -n "$ROUND" ] && args="$args --round $ROUND"
+          [ "$RECHECK" = "true" ] && args="$args --recheck"
           echo "python commentary.py $args"
           python commentary.py $args
         env:
@@ -95,6 +100,7 @@ jobs:
           STORY: ${{ inputs.story }}
           MODEL: ${{ inputs.model }}
           ROUND: ${{ inputs.round }}
+          RECHECK: ${{ inputs.recheck }}
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_API_KEY_BACKUP: ${{ secrets.GEMINI_API_KEY_BACKUP }}   # 없어도 됨 (없으면 기본 키만)

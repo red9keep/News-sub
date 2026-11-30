@@ -1567,15 +1567,18 @@ def field_number_problem(s, ctx):
         if unit in ("%", "퍼센트"):
             if not way:   # 방향 말 없는 %는 등락이 아닐 수 있다 ('매출 20%')
                 continue
+            ctx.field_n = getattr(ctx, "field_n", 0) + 1
             if abs(v - abs(chg)) > max(0.051, abs(chg) * 0.02):
                 return f"{FIELD_TAG}{e['label']} 등락은 묶음에서 {_move(chg)}인데 글에는 {num}%"
         elif unit in ("포인트", "pt"):
             if not way or not e["close"] or not chg:
                 continue
+            ctx.field_n = getattr(ctx, "field_n", 0) + 1
             pts = e["close"] - e["close"] / (1 + chg / 100)
             if abs(v - abs(pts)) > max(0.6, abs(pts) * 0.02):
                 return f"{FIELD_TAG}{e['label']} 등락폭은 묶음 값으로 약 {abs(pts):,.2f}포인트인데 글에는 {num}포인트"
         elif e["close"] and v >= 100 and CLOSE_AFTER.search(after):
+            ctx.field_n = getattr(ctx, "field_n", 0) + 1
             if abs(v - e["close"]) > e["close"] * 0.002:
                 return f"{FIELD_TAG}{e['label']} 마감은 묶음에서 {e['close']:,.2f}인데 글에는 {num}"
             continue
@@ -1584,6 +1587,43 @@ def field_number_problem(s, ctx):
         if way and round(chg, 2) and (way > 0) != (chg > 0):
             return f"{FIELD_TAG}{e['label']}{josa(e['label'], '은')} 묶음에서 {_move(chg)}인데 글에는 반대 방향"
     return None
+
+
+def recheck(day, slot, log=print):
+    """12-01: 지난 시험(dry) 글을 모델 없이 묶음 칸 대조만 다시 해 본다. trials에 남은 마지막 시험 글의 JSON을 읽는다.
+    공개 로그에는 대조 수 · 걸림 수 · 걸린 까닭만 (문장은 둘째 인자)."""
+    import store
+    key, title = f"{day}-{slot}", f"시황 해설 {day}-{slot} 시험 (dry)"
+    db = store.init()
+    docs = sorted((d for d in db.collection("trials").where("title", "==", title).stream()),
+                  key=lambda d: (d.to_dict() or {}).get("createdAt"), reverse=True)
+    if not docs:
+        log(f"다시 대조 {key}: 시험 글 없음")
+        return None
+    parts = sorted(docs[0].reference.collection("parts").stream(), key=lambda p: p.id)
+    text = "".join((p.to_dict() or {}).get("text", "") for p in parts)
+    at = text.rfind("\n{\n")
+    doc = json.loads(text[at + 1:text.rindex("}") + 1]) if at >= 0 else None
+    if not doc or doc.get("status") == "skip":
+        log(f"다시 대조 {key}: 시험 글이 없거나 skip")
+        return None
+
+    class C:
+        pass
+    ctx = C()
+    ctx.briefing, ctx.field_n = load_briefing(day, slot, log), 0
+    units = [doc.get("title", ""), doc.get("summary", "")] + sentences(doc.get("overview")) + [doc.get("takeaway", "")]
+    for d in doc.get("drivers") or []:
+        units += [d.get("heading", "")] + sentences(d.get("body"))
+    hits = []
+    for s in filter(None, units):
+        x = field_number_problem(unmark(s), ctx)
+        if x:
+            hits.append((x, s))
+    log(f"다시 대조 {key}: 대조 {ctx.field_n}개 · 걸림 {len(hits)}개 (시험 글 {docs[0].id})")
+    for x, s in hits:
+        log(f"  - {x}:", s)
+    return ctx.field_n, hits
 
 
 def field_hits(found):
@@ -1608,6 +1648,7 @@ def story_problems(out, ctx):
     ctx.kr_orgs = korean_orgs([unmark(x) for x in prose], ctx)   # 11-20: 같은 소속 국내 사람이 둘 이상인지
     units += [(x, False) for x in out["checks"]] + [(x["check"], False) for x in out["sectors"]]
     lists = set(out["checks"]) | {x["check"] for x in out["sectors"]}   # 관전 포인트 · 업종 표 구절 (묶음 칸 대조는 안 함)
+    ctx.field_n = 0   # 이번 검사에서 묶음 칸과 대조한 숫자 수 (12-01: '맞아서 통과'와 '대조할 숫자 없음'을 가르려고)
     found = []
     for s, title in units:
         mark, s = s, unmark(s)   # 28절: 검사는 강조 표시를 뗀 글로. 걸린 문장은 원래(표시 있는) 글로 돌려준다
@@ -1742,7 +1783,7 @@ def story_compose(day, slot, items, briefing, model=None, log=print, deadline=No
             raw = call(prompt, "이어 쓰는 글")
             out = story_ok(story_out(raw, ctx))
             found = story_problems(out, ctx)
-            trail, extra = [("처음", field_hits(found))], 0   # 12-01 묶음 칸 대조: 첫 일주일 걸린 문장 수 · 고쳐 쓴 결과를 남긴다
+            trail, extra = [("처음", field_hits(found), ctx.field_n)], 0   # 12-01 묶음 칸 대조: 첫 일주일 걸린 문장 수 · 고쳐 쓴 결과를 남긴다
             for turn in (1, 2):   # 문단 첫 문장이 빠지면 글이 끊기므로 두 번까지 고쳐 쓰게 한다 (11-17 시험)
                 if not found:
                     break
@@ -1761,12 +1802,13 @@ def story_compose(day, slot, items, briefing, model=None, log=print, deadline=No
                     break
                 raw, out = raw2, out2
                 found = story_problems(out, ctx)
-                trail.append((f"{turn}번째 고쳐 쓰기 뒤", field_hits(found)))
-            if day <= FIELD_LOG_UNTIL and any(xs for _, xs in trail):
-                log("  묶음 칸 대조: " + " → ".join(f"{w} {len(xs)}문장" for w, xs in trail)
-                    + (" (남은 문장은 뺌 · 제목이면 처음부터 다시 씀)" if trail[-1][1] else " (고쳐 써서 모두 풀림)")
+                trail.append((f"{turn}번째 고쳐 쓰기 뒤", field_hits(found), ctx.field_n))
+            if day <= FIELD_LOG_UNTIL:   # 숫자만이라 공개 로그에도 찍힌다. 걸린 문장은 둘째 인자 (trials에만)
+                log("  묶음 칸 대조: " + " → ".join(f"{w} 대조 {n}개 · 걸림 {len(xs)}개" for w, xs, n in trail)
+                    + ((" (남은 문장은 뺌 · 제목이면 처음부터 다시 씀)" if trail[-1][1] else " (고쳐 써서 모두 풀림)")
+                       if any(xs for _, xs, _ in trail) else "")
                     + f" · 이 검사 때문에 늘어난 고쳐 쓰기 호출 {extra}번")
-                for w, xs in trail:
+                for w, xs, _ in trail:
                     for x in xs:
                         log(f"    묶음 칸 대조 [{w}]:", x)
             for x, _, pr in found:
@@ -2014,6 +2056,7 @@ def main():
     ap.add_argument("--story", action="store_true", help="--dry와 같음 (11-17 시험 모드 이름, 워크플로 입력 호환)")
     ap.add_argument("--model", help=f"쓸 모델 (기본 {STORY_MODEL}, NVIDIA는 nvidia:z-ai/glm-5.3)")
     ap.add_argument("--round", type=int, choices=[1, 2], help="1차 (아침 07:40 · 저녁 16:55 마감) · 2차 (아침 08:30 · 저녁 20:40 마감). 기본: 아침 07:50 · 저녁 18시 전이면 1차")
+    ap.add_argument("--recheck", action="store_true", help="지난 시험 글을 모델 없이 묶음 칸 대조만 다시 (12-01)")
     a = ap.parse_args()
     now = datetime.now(config.KST)
     slot = a.slot if a.slot != "auto" else ("am" if now.hour < 12 else "pm")
@@ -2023,6 +2066,13 @@ def main():
     if status not in ("draft-test", "ready"):
         sys.exit(f"COMMENTARY_STATUS 값이 이상함: {status}")
     dry = a.dry or a.story
+    if a.recheck:
+        rep = private.Report("commentary", f"시황 해설 {day}-{slot} 다시 대조")
+        try:
+            recheck(day, slot, log=rep.log)
+        finally:
+            rep.save()
+        return
     # 저장소가 공개라 글 · 걸린 문장은 실행 로그에 찍지 않는다. 시험 결과(trials, 웹 설정 > 시험 결과)에 담는다 (11-18).
     # 집 PC에서는 전처럼 화면에도 찍힌다
     kind = "시험 (dry)" if dry else "쓰는 과정"
