@@ -1813,6 +1813,10 @@ def run(day, slot, status, force=False, dry=False, log=print, out=print, model=N
     try:
         if not free and now > end:
             raise Skip("마감 넘김")
+        if slot == "am" and datetime.strptime(day, "%Y-%m-%d").weekday() == 6:
+            # 11-30 블로그 요청: 토요일엔 미국장이 없어 블로그가 일요일 아침 묶음을 만들지 않고, 이 편을 읽지도 않는다
+            # (11-29 아침 글이 ready로 저장됐지만 묶음이 없어 발행 검사에서 막힘). 요청을 쓰지 않고 skip만 남긴다
+            raise Skip("일요일 · 묶음 없음")
         items = load_summaries(start, end if free else min(end, now))
         briefing = load_briefing(day, slot, log)
         if briefing is None and rnd == 1 and not free:   # 35절 Q33 · 44절: 묶음이 늦는 날 16:50 (아침 07:25)까지 2 ~ 3분마다 다시 본다
