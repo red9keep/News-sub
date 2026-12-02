@@ -891,6 +891,10 @@ STORY_RULES = """글쓰기 규칙:
    국내 사람은 이름을 쓰지 않고 '소속 직함'으로만 쓴다 ('대신증권 투자전략가는', '삼성증권 리서치센터장은').
    한 글에 같은 소속의 국내 사람이 둘 이상 나올 때만 '소속 이름 직함'으로 가른다 ('대신증권 홍길동 투자전략가는').
    재료에 소속(회사 · 채널)이 없는 국내 사람의 말은 인용하지 않는다.
+   다만 누구나 아는 인물(국가 정상 · 세계적 기업 창업자 · CEO처럼 이름만으로 독자가 아는 사람: 트럼프 · 시진핑 · 푸틴 · 김정은 ·
+   이재명 · 일론 머스크 · 젠슨 황 · 팀 쿡 · 워런 버핏 등)은 국내 · 외국 모두 이름만 쓴다 ('트럼프는', '젠슨 황이', '시진핑과 푸틴은').
+   괄호 '(미국 대통령)'도, 앞뒤의 '미국 대통령 · 엔비디아 CEO'도 붙이지 않는다. 자리가 소식 자체인 문장('CEO 복귀', '대통령 취임', '사임')과
+   지금 자리가 아닌 말('트럼프 전 대통령')은 그대로 쓴다. 연준 위원 · 장관 · 애널리스트 같은 다른 사람은 위 규칙대로 소속 · 직함을 쓴다.
 7. 쉬운 말로 쓴다. '투심 · 하방 압력 · 유동성 재편 · 차익 실현세 · 견인 · 이중고 · 극대화' 같은 상투어 대신
    '투자 심리 · 내리는 힘 · 돈이 옮겨 간다 · 이익을 챙기려는 매도 · 이끌었습니다'처럼 풀어 쓴다.
    분류 코드 · scope · stance · bullish 같은 내부 말은 쓰지 않는다. 종목 이름은 한글, 숫자는 '2.04%' 식.
@@ -1193,6 +1197,7 @@ def story_out(raw, ctx):
     from difflib import SequenceMatcher
     if not isinstance(raw, dict):
         raise ValueError("JSON 객체 아님")
+    raw = famous_walk(raw)   # 54절 Q45: 누구나 아는 인물은 이름만 (모든 글자 칸 · 배너 포함)
     out = {k: plain(_clean(raw.get(k))) for k in ("title", "summary", *STORY_PARAS)}
     # 28절: 강조 표시는 overview · drivers 본문에만. 다른 칸은 뗀다. market · one_line은 쓰지 않는다
     for k in ("title", "summary", "takeaway"):
@@ -1448,6 +1453,95 @@ def josa(word, p):
         return p
     has = (ord(c) - 0xAC00) % 28 != 0
     return {"은": "은", "는": "은", "이": "이", "가": "이"}[p] if has else {"은": "는", "는": "는", "이": "가", "가": "가"}[p]
+
+
+# ---------- 누구나 아는 인물은 이름만 (54절 Q45, 사용자 12-02: '도널드 트럼프(미국 대통령)' → '도널드 트럼프') ----------
+# (이름 표기들, 앞에 붙는 나라 · 회사, 직함). 직함이 소식 자체인 말('취임 · 사임 · 복귀')과 '전 대통령'은 그대로 둔다
+_BOSS = ["최고경영자\\(CEO\\)", "최고경영자", "CEO", "공동 창업자", "창업자", "이사회 의장", "회장"]
+FAMOUS = [
+    (["도널드 트럼프", "트럼프"], ["미국"], ["대통령"]),
+    (["시진핑"], ["중국"], ["국가주석", "주석"]),
+    (["블라디미르 푸틴", "푸틴"], ["러시아"], ["대통령"]),
+    (["김정은"], ["북한"], ["국무위원장", "노동당 총비서", "총비서", "위원장"]),
+    (["이재명"], ["한국", "대한민국"], ["대통령"]),
+    (["볼로디미르 젤렌스키", "젤렌스키"], ["우크라이나"], ["대통령"]),
+    (["베냐민 네타냐후", "네타냐후"], ["이스라엘"], ["총리"]),
+    (["일론 머스크", "머스크"], ["테슬라", "스페이스X", "xAI"], _BOSS),
+    (["젠슨 황"], ["엔비디아"], _BOSS),
+    (["팀 쿡"], ["애플"], _BOSS),
+    (["마크 저커버그", "저커버그"], ["메타"], _BOSS),
+    (["샘 올트먼", "올트먼", "샘 알트먼", "알트먼"], ["오픈AI", "OpenAI"], _BOSS),
+    (["워런 버핏", "버핏"], ["버크셔 해서웨이", "버크셔"], _BOSS),
+    (["제프 베이조스", "베이조스"], ["아마존", "블루오리진"], _BOSS),
+    (["빌 게이츠"], ["마이크로소프트", "MS"], _BOSS),
+    (["이재용"], ["삼성전자", "삼성"], _BOSS),
+]
+_NEWS = r"\s*(?:취임|당선|사임|복귀|퇴임|퇴진|선출|지명|재선|임기|해임|교체|선임|내정)"   # 자리가 소식인 말
+_JOSA = r"(이라는|이라고|이라며|라는|라고|으로|에게|은|는|이|가|을|를|과|와|로|의|도|만|에)(?![가-힣])"
+_EDGE = r"(?<![가-힣A-Za-z])"
+
+
+def _alt(xs):
+    return "|".join(sorted((x if "\\" in x else re.escape(x) for x in xs), key=len, reverse=True))
+
+
+def _famous_patterns():
+    pats = []
+    for names, orgs, titles in FAMOUS:
+        n, tp = _alt(names), rf"(?:(?:{_alt(orgs)}) ?)?(?:{_alt(titles)})"
+        pats += [
+            # '트럼프(미국 대통령)는' · '젠슨 황(엔비디아 CEO)이'
+            re.compile(rf"{_EDGE}({n})\s*\((?!전\s)[^()\d]{{1,25}}\)(?!{_NEWS})(?:{_JOSA})?"),
+            # '트럼프 미국 대통령이' · '젠슨 황 엔비디아 CEO는'
+            re.compile(rf"{_EDGE}({n}) {tp}(?![가-힣A-Za-z(])(?!{_NEWS})()"),
+            re.compile(rf"{_EDGE}({n}) {tp}{_JOSA}(?!{_NEWS})"),
+            # '미국 대통령 트럼프는' · '엔비디아 CEO 젠슨 황이' ('전 미국 대통령 트럼프'는 그대로)
+            re.compile(rf"(?<!전 ){_EDGE}{tp} ({n})(?=$|[^가-힣A-Za-z]|{_JOSA.replace('(', '(?:', 1)})()"),
+        ]
+    return pats
+
+
+def _josa_any(word, p):
+    """josa()에 을/를 · 과/와 · (으)로 · (이)라는 까지."""
+    if not p:
+        return ""
+    c = (word or " ")[-1]
+    if not ("가" <= c <= "힣"):
+        return p
+    jong = (ord(c) - 0xAC00) % 28
+    has = jong != 0
+    pair = {"은": ("은", "는"), "는": ("은", "는"), "이": ("이", "가"), "가": ("이", "가"), "을": ("을", "를"), "를": ("을", "를"),
+            "과": ("과", "와"), "와": ("과", "와"), "이라는": ("이라는", "라는"), "라는": ("이라는", "라는"),
+            "이라고": ("이라고", "라고"), "라고": ("이라고", "라고"), "이라며": ("이라며", "라며")}
+    if p in ("으로", "로"):
+        return "으로" if has and jong != 8 else "로"   # ㄹ 받침은 '로'
+    return pair[p][0 if has else 1] if p in pair else p
+
+
+def famous_plain(t):
+    """누구나 아는 인물 앞뒤의 직위 · 직함을 떼고 조사를 이름 받침에 맞춘다 ('트럼프 미국 대통령이' → '트럼프가')."""
+    if not isinstance(t, str) or not t:
+        return t
+    if not hasattr(famous_plain, "pats"):
+        famous_plain.pats = _famous_patterns()
+    def one(m):
+        if re.search(r"(?<![가-힣])전 (?:\S+ )?$", m.string[max(0, m.start() - 12):m.start()]):
+            return m.group(0)   # '전 미국 대통령 트럼프' — 지금 자리가 아님
+        return m.group(1) + _josa_any(m.group(1), m.group(2) or "")
+    for p in famous_plain.pats:
+        t = p.sub(one, t)
+    return t
+
+
+def famous_walk(x):
+    """AI 답(JSON)의 모든 글자 칸에 famous_plain."""
+    if isinstance(x, str):
+        return famous_plain(x)
+    if isinstance(x, list):
+        return [famous_walk(y) for y in x]
+    if isinstance(x, dict):
+        return {k: famous_walk(v) for k, v in x.items()}
+    return x
 
 
 def raw_numbers(ctx):
