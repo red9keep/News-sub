@@ -1,0 +1,599 @@
+"""알파스코프 주간 시황 (12-03, News-doc 요청-알파스코프-시황-해설.md 57 · 58절).
+
+주말에 한 주를 묶는 글 3편 + 월요일 아침 미국 편의 성격 바꿈. 저장 자리는 평일과 같다 (am = 미국 · pm = 한국),
+`kind` 칸으로 가린다.
+
+    토 pm  한국 지난 한 주 돌아보기  week-review   토 07:45 1차 · 08:35 2차 (마감 08:05 · 08:50)
+    일 am  미국 지난 한 주 돌아보기  week-review   토 17:10 1차 · 일 06:00 2차 (마감 일 06:55)
+    일 pm  한국 다음 한 주 미리 보기  week-preview  토 17:10 1차 · 일 06:00 2차 (마감 일 06:55)
+    월 am  미국 이번 주 미리 보기    week-preview  평일 아침 실행 그대로 (commentary.run이 이 compose를 부름)
+
+재료 = 블로그 주간 묶음 + 그 주에 나간 시황 글(ready) + 그 시간대 방송(있으면, 2만 자까지). 새 수집은 없다.
+켜기 전(COMMENTARY_WEEKLY 비움)에는 --dry · --force 손 실행만 쓴다. 예약 실행은 그냥 끝난다.
+
+    python worker/weekly.py --date 2026-11-29 --slot am --dry   # 일요일 미국 돌아보기 시험 (저장 안 함)
+    python worker/weekly.py --date 2026-11-30 --slot am --dry   # 월요일 미국 미리 보기 시험 (commentary.run)
+    python worker/weekly.py                                     # 예약 실행: 지금 시각으로 할 편을 정함
+"""
+import argparse
+import json
+import os
+import sys
+import time
+from datetime import datetime, timedelta
+
+import config
+import private
+
+ON = os.environ.get("COMMENTARY_WEEKLY", "").strip().lower() in ("on", "true", "1", "yes")
+
+# (요일 월 0 ~ 일 6, slot) → (kind, 시장)
+KINDS = {(5, "pm"): ("week-review", "KR"), (6, "am"): ("week-review", "US"),
+         (6, "pm"): ("week-preview", "KR"), (0, "am"): ("week-preview", "US")}
+OWNED = {(5, "pm"), (6, "am"), (6, "pm")}   # 평일용 실행이 건드리지 않는 자리 (58절 Q50). 월 am은 평일 실행이 쓴다
+PUBLISH_AT = {(5, "pm"): "09:00", (6, "am"): "07:00", (6, "pm"): "07:00"}   # 58절 Q46: 블로그 발행 목표 (KST)
+# 58절 Q47: 편 · 차마다 키마다 요청 상한
+BUDGETS = {((5, "pm"), 1): 4, ((5, "pm"), 2): 3, ((6, "am"), 1): 5, ((6, "am"), 2): 4,
+           ((6, "pm"), 1): 5, ((6, "pm"), 2): 4}
+BROADCAST_CHARS = 20_000   # 58절 Q48: 주간 편 방송 요약은 2만 자까지 (한 주 이야기는 시황 글에 있다)
+# 방송 시간대 시작 (며칠 전, 시, 분). None = 방송을 넣지 않음 (토 한국 돌아보기: 주말 한국 방송 없음 · 미국 방송은 {토}-am 글에)
+BROADCAST_FROM = {(5, "pm"): None, (6, "am"): (-2, 20, 40), (6, "pm"): (-1, 8, 30)}
+SAT_DEADLINE = {1: (8, 5), 2: (8, 50)}
+SUN_DEADLINE = (6, 55)
+BRIEFING_WAIT = (8, 0)   # 토 1차: 묶음이 늦으면 이 시각까지 다시 본다
+WEEKDAY = "월화수목금토일"
+
+
+def _d(day):
+    return datetime.strptime(day, "%Y-%m-%d")
+
+
+def kind_of(day, slot):
+    """(kind, 시장) 또는 None (평일 편)."""
+    return KINDS.get((_d(day).weekday(), slot))
+
+
+def owned(day, slot):
+    return (_d(day).weekday(), slot) in OWNED
+
+
+def publish_at(day, slot):
+    t = PUBLISH_AT.get((_d(day).weekday(), slot))
+    return f"{day}T{t}:00+09:00" if t else None
+
+
+def _label(key):
+    """'2026-11-24-pm' → '11월 24일(화) 저녁 한국 편'."""
+    d = _d(key[:10])
+    return f"{d.month}월 {d.day}일({WEEKDAY[d.weekday()]}) {'아침 미국' if key.endswith('am') else '저녁 한국'} 편"
+
+
+# ---------- 재료: 그 주 시황 글 ----------
+
+def column_keys(day, slot):
+    """(주재료 글 키, 참고 글 키). 58절 Q49 표."""
+    d, wd = _d(day), _d(day).weekday()
+
+    def k(n, s):
+        return f"{d - timedelta(days=n):%Y-%m-%d}-{s}"
+    if (wd, slot) == (5, "pm"):    # 토 한국 돌아보기: 월 ~ 금 저녁 편 + 그날 아침 미국 편(tail)
+        return [k(n, "pm") for n in (5, 4, 3, 2, 1)], [k(0, "am")]
+    if (wd, slot) == (6, "am"):    # 일 미국 돌아보기: 화 ~ 토 아침 편 (월 ~ 금 미국장)
+        return [k(n, "am") for n in (5, 4, 3, 2, 1)], []
+    if (wd, slot) == (6, "pm"):    # 일 한국 미리 보기: 금 저녁 편 · 토 한국 돌아보기 · 일 미국 돌아보기
+        return [k(2, "pm"), k(1, "pm")], [k(0, "am")]
+    if (wd, slot) == (0, "am"):    # 월 미국 미리 보기: 토 아침 편(금요일 미국장) · 일 미국 돌아보기
+        return [k(2, "am"), k(1, "am")], []
+    return [], []
+
+
+def load_columns(keys, log=print):
+    """[(키, 문서)] — status ready만. 없거나 skip이면 빼고 로그."""
+    import store
+    db = store.init()
+    out = []
+    for k in keys:
+        snap = db.collection("columns").document(k).get()
+        d = (snap.to_dict() or {}) if snap.exists else None
+        if not d or d.get("status") != "ready":
+            log(f"  시황 글 {k}: {'없음' if not d else d.get('status')} → 뺌")
+            continue
+        out.append((k, d))
+    return out
+
+
+def column_text(key, d):
+    import commentary as c
+    head = _label(key) + (" · 주간 " + ("돌아보기" if d["kind"] == "week-review" else "미리 보기") if d.get("kind") else "")
+    lines = [f"[시황 글 {head}] 제목: {d.get('title', '')}", f"한눈에 보기: {c.unmark(d.get('overview', ''))}"]
+    lines += [f"- {x.get('heading', '')}: {c.unmark(x.get('body', ''))}" for x in d.get("drivers") or []]
+    if d.get("takeaway"):
+        lines.append(f"업종 · 종목 흐름: {d['takeaway']}")
+    t = d.get("tail") or {}
+    if t.get("body"):
+        lines.append(f"- {t.get('heading', '')}: {c.unmark(t['body'])}")
+    return "\n".join(lines)
+
+
+# ---------- 숫자 대조: 주간 값 · 요일별 값 · 금요일 밤 미국장 ----------
+
+class _View:
+    """field_number_problem에 넘기는 묶음 한 칸 (close만)."""
+    def __init__(self, close):
+        self.briefing, self.field_n = {"close": close}, 0
+
+
+def _views(b, market):
+    w = b.get("week") or {}
+    weekly = _View({"indices": w.get("indices") or [], "sectors": w.get("sectors") or []})
+    days = [_View({"indices": x.get("indices") or []}) for x in w.get("days") or []]
+    us = b.get("us_last") or {}
+    us_v = _View({"indices": us.get("indices") or [], "sectors": us.get("sectors") or []}) if market == "KR" and us else None
+    return weekly, days, us_v
+
+
+def field_check(ctx):
+    """주간 편 묶음 칸 대조: 주간 등락과 다르면, 지수는 그 주 어느 하루 값과 맞아도 통과 ('수요일 코스피 2% 하락')."""
+    import commentary as c
+    weekly, days, _ = ctx.week_views
+    index_names = {str(x.get("name") or "") for x in weekly.briefing["close"]["indices"]}
+
+    def check(s, _ctx):
+        before = weekly.field_n
+        p = c.field_number_problem(s, weekly)
+        ctx.field_n = getattr(ctx, "field_n", 0) + weekly.field_n - before
+        if p and any(n and n in p for n in index_names) and any(c.field_number_problem(s, v) is None for v in days):
+            return None
+        return p
+    return check
+
+
+# ---------- 프롬프트 ----------
+
+WEEK_PROMPT = """당신은 주식 투자 블로그 '알파스코프'의 시황 기자입니다. 재료는 아래 주간 데이터 · 이번 주에 나간 시황 글 · 방송 요약뿐입니다.
+문체: 모든 문장을 '-습니다'체로 끝냅니다 ('마감했습니다', '이끌었습니다', '변수입니다'). '-다'체('마감했다')는 쓰지 않습니다.
+
+이번 글: {what}
+다루는 주: {span}
+답하는 질문 하나: {question}
+
+독자는 이 글 하나로 {reader}를 알고 싶어 합니다. 숫자 확인은 블로그가 주간 지수 칸 · 요일별 흐름 · 업종 표 · 일정 표로 따로 그립니다.
+이 글은 날짜순으로 하루씩 늘어놓는 일지가 아니라, 문장과 문장이 원인 → 결과 → 남은 것으로 이어지는 전문가 시황입니다.
+
+길이: overview · drivers 본문{len_more}을 모두 합쳐 800~1,000자 (공백 포함, 강조 표시 빼고). 넘치면 문장을 줄인다.
+
+JSON 객체 하나로만 답합니다:
+{schema}
+
+drivers: 아래 '변수 후보'에서 고르고 가장 가까운 후보 번호를 cand에 적는다. 한 변수에 여러 후보(여러 요일)가 묶여도 된다. 변수끼리 내용이 겹치지 않게 한다. drivers는 2개 (많아도 3개).
+{drivers_rule}
+강조 표시 (overview · drivers[].body{tail_mark}에만. 다른 칸에는 넣지 않는다):
+- **말** = 결과 · 핵심 사실 (지수 · 종목의 결정적 움직임, 실적 숫자, 발표된 결정 · 일정). 문단마다 1곳.
+- ==말== = 원인 · 변수 · 해석 · 갈림길. 문단마다 1~2곳.
+- 감싸는 것은 5~25자 안팎의 짧은 말 덩어리. 문장 전체 · 사람 이름만 · 숫자 하나만은 감싸지 않는다. 표시 안에 다른 표시를 넣지 않고, 마침표는 표시 밖에 둔다.
+banner (글 맨 위 그림에 얹는 짧은 글자. title을 짧게 줄인 말이고 새 주장을 넣지 않는다):
+- titles: 제목 후보 2~3개, 좋은 것부터. 후보마다 [첫 줄, 둘째 줄], 띄어쓰기를 빼고 줄마다 한글 10자 이내.
+- keys: 시장 요약 2~3개, 띄어쓰기를 빼고 다 합쳐 한글 20자 이내, '무엇 + 방향 낱말' 꼴.
+- 숫자 · % · 금액 · 줄표(—)를 넣지 않는다.
+
+{rules}
+
+숫자: {numbers_rule}
+
+변수 후보:
+{cands}
+
+{extra}주간 데이터 (블로그 묶음):
+{bundle}
+
+이번 주에 나간 시황 글 (사실 · 숫자 · 말한 사람은 이 글들과 주간 데이터 · 방송 요약에 있는 것만 쓴다):
+{columns}
+
+방송 요약 ({n}개{span_b}):
+{material}
+"""
+
+REVIEW_SCHEMA = """{{
+  "title": "한 주의 주제만 (30자 안팎). 날짜 · '주간 시황' 같은 앞머리와 줄표(—)는 쓰지 않는다 (블로그가 붙임)",
+  "summary": "검색 설명용 한 문장, 45자 안",
+  "overview": "한눈에 보기. 3문장 한 문단: ① 한 주가 어떻게 흘렀나 ② 왜 (원인 한두 가지를 인과로) ③ 다음 주에 남은 것. 지수 종가 · 주간 등락 숫자는 쓰지 않는다 (화면에 주간 지수 칸이 따로 있다). 강조 표시를 넣는다",
+  "drivers": [
+    {{"cand": 변수 후보 번호 (숫자),
+      "heading": "변수 이름 (15자 안)",
+      "body": "한 문단 3문장 (많아도 4). 한 주를 움직인 변수 하나로 여러 날을 묶고, 어느 요일 일인지 밝힌다 ('수요일 …'). ① 무슨 일 (핵심 숫자 하나) ② 시장에 왜 중요했나, 앞 변수와 이어서 ③ 엇갈리는 시각 또는 남은 것. 강조 표시를 넣는다"}}
+  ],
+  "takeaway": "한 주 업종 · 종목 흐름의 뜻 한 문장 ('-습니다'체). 숫자 없이, 혼자 읽히게 ('이는 · 이처럼 · 결국'으로 시작하지 않는다). 강조 표시는 넣지 않는다",
+  "sectors": [{{"name": "업종 이름 (주간 데이터 week.sectors에 적힌 그대로)", "check": "다음 주에 볼 것 한 구절 (20자 안)"}}],{tail}
+  "banner": {{"titles": [["첫 줄", "둘째 줄"], ["첫 줄", "둘째 줄"]], "keys": ["무엇 + 방향 낱말", "…"]}},
+  "tickers": ["본문에 이름이 나온 종목의 티커 (재료에 적힌 그대로)"],
+  "sources": [근거로 쓴 방송 영상 번호 (숫자, 없으면 빈 배열)]
+}}"""
+
+TAIL_SCHEMA = """
+  "tail": {{"heading": "금요일 밤 미국장 대목 소제목 (15자 안, 명사구. 예: '금요일 밤 뉴욕증시')",
+            "body": "2~3문장: 금요일 밤 미국장이 어떻게 끝났나와 그 까닭. 숫자는 주간 데이터 us_last와 '그날 아침 미국 편' 글에 있는 것만. 한국장 이야기는 쓰지 않는다. 강조 표시는 drivers 본문과 같이"}},"""
+
+PREVIEW_SCHEMA = """{{
+  "title": "{title_rule}",
+  "summary": "검색 설명용 한 문장, 45자 안",
+  "overview": "한눈에 보기. 3문장 한 문단: ① 지난주 장이 어디서 끝났나 ② {big} ③ 무엇이 갈리나. 지수 종가 · 등락 숫자는 쓰지 않는다. 강조 표시를 넣는다",
+  "drivers": [
+    {{"cand": 변수 후보 번호 (숫자),
+      "heading": "{when_word} 볼 것 (15자 안)",
+      "body": "한 문단 3문장 (많아도 4): ① 무슨 일정이 언제 (요일 · 한국 시각, 일정 표에 적힌 대로) ② 왜 중요한가, 지난주 흐름과 이어서 ③ 엇갈리는 시각 또는 확인할 것. 강조 표시를 넣는다"}}
+  ],
+  "banner": {{"titles": [["첫 줄", "둘째 줄"], ["첫 줄", "둘째 줄"]], "keys": ["무엇 + 방향 낱말", "…"]}},
+  "tickers": ["본문에 이름이 나온 종목의 티커 (재료에 적힌 그대로)"],
+  "sources": [근거로 쓴 방송 영상 번호 (숫자, 없으면 빈 배열)]
+}}"""
+
+
+def _span(b):
+    w = b.get("week") or {}
+    nw = b.get("next_week") or {}
+    f = lambda x: f"{_d(x).month}월 {_d(x).day}일({WEEKDAY[_d(x).weekday()]})" if x else "?"
+    last = f"지난 한 주 {f(w.get('from'))} ~ {f(w.get('to'))}" if w.get("from") else ""
+    nxt = f"다음 한 주 {f(nw.get('from'))} ~ {f(nw.get('to'))}" if nw.get("from") else ""
+    return " · ".join(x for x in (last, nxt) if x) or "(묶음에 기간 없음)"
+
+
+def _schedule_lines(b, market):
+    """next_week 일정 → 프롬프트 줄. 그 편 시장 일정을 먼저 (한국 미리 보기는 한국 일정이 앞)."""
+    items = list((b.get("next_week") or {}).get("items") or [])
+    items.sort(key=lambda x: (str(x.get("market") or "").upper() != market, str(x.get("day") or ""), str(x.get("time") or "")))
+    out = []
+    for x in items:
+        day = str(x.get("day") or "")
+        try:
+            dd = _d(day)
+            when = f"{dd.month}월 {dd.day}일({WEEKDAY[dd.weekday()]})"
+        except ValueError:
+            when = f"{day} {x.get('weekday') or ''}".strip()
+        t = str(x.get("time") or "").strip()
+        out.append({"market": str(x.get("market") or "").upper(), "what": str(x.get("what") or "").strip(),
+                    "text": f"{when}{' ' + t + ' (한국 시각)' if t else ''} {x.get('what') or ''} [{x.get('market') or '?'}]".strip()})
+    return out
+
+
+def _numbers_rule(b, kind, market):
+    w = b.get("week") or {}
+    r = ("지수 · 업종 주간 등락은 주간 데이터 week.indices · week.sectors 값을 쓴다 (주간 등락 = 지난주 마지막 종가 → 이번 주 마지막 종가). "
+         "어느 하루의 지수 등락은 week.days 값을 쓰고 그날 요일을 밝힌다. 이번 주 시황 글에 나온 숫자는 그 글이 다룬 날의 숫자로만 쓰고 주간 숫자와 섞지 않는다. "
+         "등락은 부호 없이 방향 말로 ('0.94% 상승').")
+    if market == "KR" and w.get("figures"):
+        r += (" 외국인 순매수 주간 합 · 원/달러 주간 변화는 week.figures 값을 쓴다. 외국인 순매수는 days에 적힌 날까지의 합이라 "
+              "그 마지막 날을 밝혀 쓴다 ('목요일까지 외국인은 …').")
+    if w.get("missing_days"):
+        r += f" 데이터가 빠진 날({', '.join(map(str, w['missing_days']))})이 있다. 주간 숫자는 그날을 빼고 셈한 값이고, 그날 일은 숫자로 쓰지 않는다."
+    if kind == "week-review" and market == "KR" and b.get("us_last"):
+        r += " 금요일 밤 미국장 숫자는 us_last 값만 tail에 쓴다."
+    if kind == "week-preview":
+        r += " 지수가 얼마까지 간다 · 오른다 · 내린다는 판단은 쓰지 않는다. 일정과 갈림길만 쓴다."
+    return r
+
+
+def _what(kind, market):
+    return {("week-review", "KR"): ("한국 지난 한 주 돌아보기 (토요일 아침에 읽힘)", "이번 주 한국장은 어디서 어디로 갔고, 무엇이 한 주를 움직였나",
+                                    "한 주 동안 장이 왜 그렇게 움직였는지"),
+            ("week-review", "US"): ("미국 지난 한 주 돌아보기 (일요일 아침에 읽힘)", "이번 주 미국장은 어디서 어디로 갔고, 무엇이 한 주를 움직였나",
+                                    "한 주 동안 장이 왜 그렇게 움직였는지"),
+            ("week-preview", "KR"): ("한국 다음 한 주 미리 보기 (일요일 아침에 읽힘)", "다음 주 한국장에서 무엇을 봐야 하나",
+                                     "다음 주에 무엇이 장을 가를지"),
+            ("week-preview", "US"): ("미국 이번 주 미리 보기 (월요일 아침에 읽힘, 이번 주 첫 미국장은 오늘 밤)", "이번 주 미국장에서 무엇을 봐야 하나",
+                                     "이번 주에 무엇이 장을 가를지")}[(kind, market)]
+
+
+def _candidates(kind, market, main_cols, b):
+    """[{topic, text}] — 돌아보기는 그 주 시황 글의 변수, 미리 보기는 일정."""
+    import commentary as c
+    out = []
+    if kind == "week-review":
+        for k, d in main_cols:
+            for x in d.get("drivers") or []:
+                body = c.unmark(x.get("body", ""))
+                first = (c.sentences(body) or [""])[0][:90]
+                out.append({"topic": x.get("heading", ""), "text": f"[{_label(k)}] {x.get('heading', '')} — {first}"})
+    else:
+        sched = _schedule_lines(b, market)
+        # 한국 미리 보기의 미국 일정은 한국장에 영향 줄 것만 (57절) → 후보에는 넣되 뒤로, 많아도 4개
+        mine = [x for x in sched if x["market"] == market]
+        other = [x for x in sched if x["market"] != market][:4 if market == "KR" else 2]
+        out = [{"topic": x["what"], "text": x["text"]} for x in mine + other]
+    out = out[:14]
+    for n, x in enumerate(out, 1):
+        x["text"] = f"{n}. {x['text']}"
+    return out
+
+
+# ---------- 쓰기 ----------
+
+def compose(day, slot, items, briefing, model=None, log=print, deadline=None, budget=None):
+    """재료 → columns 문서 칸 (status 제외). 쓰지 않을 편이면 commentary.Skip. 월요일 아침 편도 이것을 부른다."""
+    import commentary as c
+    import summarize
+    kind, market = kind_of(day, slot)
+    wkey = (_d(day).weekday(), slot)
+    budget = budget or BUDGETS.get((wkey, 1)) or c.STORY_BUDGET
+    if not briefing:
+        raise c.Skip("주간 묶음 없음")
+    if briefing.get("session") == "closed":
+        raise c.Skip("휴장")
+    if not briefing.get("week") and not briefing.get("next_week"):
+        if wkey == (0, "am"):   # 블로그가 월요일 묶음에 주간 칸을 넣기 전: 지금 월요일 아침 편 그대로
+            log("월요일 묶음에 주간 칸(week · next_week)이 없음 → 평일 틀로 씀")
+            return c.story_compose(day, slot, items, briefing, model, log, deadline=deadline, budget=budget)
+        raise c.Skip("주간 묶음 칸 없음")
+    if briefing.get("kind") and briefing["kind"] != kind:
+        log(f"묶음 kind {briefing['kind']} ≠ 이 편 {kind} (그대로 씀)")
+    main_keys, extra_keys = column_keys(day, slot)
+    main_cols, extra_cols = load_columns(main_keys, log), load_columns(extra_keys, log)
+    log(f"주간 편 {day}-{slot} {kind} {market}: 시황 글 {len(main_cols)}편 + 참고 {len(extra_cols)}편 · 방송 {len(items)}개")
+    if kind == "week-review" and not main_cols:
+        raise c.Skip("그 주 시황 글 없음")
+    w = briefing.get("week") or {}
+    view = dict(briefing)
+    view["close"] = {"indices": w.get("indices") or [], "sectors": w.get("sectors") or []}
+    keep = c.MAX_MATERIAL_CHARS
+    c.MAX_MATERIAL_CHARS = BROADCAST_CHARS
+    try:
+        ctx = c.Ctx(day, slot, items, view, log)
+    finally:
+        c.MAX_MATERIAL_CHARS = keep
+    ctx.market = market
+    bundle = json.dumps({k: v for k, v in briefing.items() if k != "links"}, ensure_ascii=False)
+    cols = "\n\n".join(column_text(k, d) for k, d in main_cols + extra_cols) or "(없음)"
+    # 검사용 재료 = 방송 + 시황 글 (말한 사람 · 숫자 · 날짜 대조), 묶음은 원래 모양
+    broadcast = ctx.material
+    ctx.material = "\n\n".join(x for x in (broadcast, cols) if x)
+    ctx.briefing_json = bundle
+    ctx.numbers = summarize.source_numbers(ctx.material + "\n" + bundle)
+    ctx.numbers += [("n", float(v)) for v in (500, 2000, 100, 200, 50, 30)]
+    ctx.numbers += [(k, abs(v)) for v in c._json_numbers(briefing) for k in ("n", "%")]
+    for k, d in main_cols + extra_cols:   # 시황 글은 이미 채널 2곳 대조를 거친 글 → 비위 주장 대조에서 한 곳으로 센다
+        ctx.channel_text[f"시황 글 {k}"] = column_text(k, d)
+    nw = briefing.get("next_week") or {}
+    for a, z in ((w.get("from"), w.get("to")), (nw.get("from"), nw.get("to"))):
+        try:
+            a, z = _d(a), _d(z)
+        except (TypeError, ValueError):
+            continue
+        ctx.days |= {(a + timedelta(days=i)).day for i in range(-3, (z - a).days + 4)}
+    ctx.days |= {_d(k[:10]).day for k, _ in main_cols + extra_cols}
+    ctx.strips = {}
+    ctx.week_views = _views(briefing, market)
+    ctx.field_check = field_check(ctx)
+    ctx.driver_cands = _candidates(kind, market, main_cols, briefing)
+    review = kind == "week-review"
+    secs = [float(x["chg_pct"]) for x in (w.get("sectors") or []) if c._pct(x.get("chg_pct"))]
+    ctx.shape = {"mode": "week", "rule": "", "min": 2 if len(ctx.driver_cands) >= 2 else 1, "max": 3, "overview": "3문장",
+                 "table": review and bool(secs)}
+    ctx.candidates = []   # 관전 포인트 · 장 시작 줄은 쓰지 않는다 (points는 빈 배열, 일정 표는 블로그가 그림)
+    ctx.schedule = [] if wkey != (0, "am") else ctx.schedule   # 월요일은 평일 묶음 calendar 날짜 말 대조 그대로
+    what, question, reader = _what(kind, market)
+    tail = review and market == "KR"
+    if review:
+        schema = REVIEW_SCHEMA.format(tail=TAIL_SCHEMA.format() if tail else "")
+        drivers_rule = ("돌아보기: 날짜순으로 하루씩 늘어놓지 않는다. 한 주를 움직인 변수 2~3개로 다시 묶는다. "
+                        "sectors는 3~5개, week.sectors에 있는 업종만 (등락 숫자는 블로그가 붙이니 쓰지 않는다). "
+                        "다음 주 이야기는 overview 셋째 문장에만 짧게 (미리 보기 편이 따로 있다).")
+        if market == "KR":
+            drivers_rule += " 외국인 주간 순매수 · 원/달러 주간 변화를 overview나 drivers 한 문장에 넣는다."
+        extra = ""
+    else:
+        big = "이번 주 가장 큰 일정" if wkey == (0, "am") else "다음 주 가장 큰 일정"
+        schema = PREVIEW_SCHEMA.format(title_rule=f"{'이번' if wkey == (0, 'am') else '다음'} 주의 가장 큰 일정 · 갈림길 (30자 안팎). 날짜 · 앞머리 · 줄표(—)는 쓰지 않는다",
+                                       big=big, when_word="이번 주")
+        drivers_rule = "미리 보기: drivers는 '이번 주 볼 것'이다. 일정의 요일 · 한국 시각은 아래 일정 표에 적힌 대로만 쓴다."
+        if market == "KR":
+            drivers_rule += " 한국 일정이 있으면 그것을 앞에 둔다. 미국 일정은 한국장에 영향을 줄 것만 짧게 (미국 미리 보기와 같은 글이 되지 않게)."
+        sched = _schedule_lines(briefing, market)
+        extra = "일정 표 (블로그 묶음 next_week, 한국 시각):\n" + ("\n".join(f"- {x['text']}" for x in sched) or "(없음)") + "\n\n"
+    common = dict(numbers_rule="")
+    prompt = WEEK_PROMPT.format(
+        what=what, span=_span(briefing), question=question, reader=reader,
+        len_more=" · tail 본문 · takeaway" if tail else (" · takeaway" if review else ""), schema=schema,
+        drivers_rule=drivers_rule, tail_mark=" · tail.body" if tail else "",
+        rules=c.STORY_RULES.format(**common), numbers_rule=_numbers_rule(briefing, kind, market),
+        cands="\n".join(x["text"] for x in ctx.driver_cands) or "(없음 → 재료에서 직접 고른다, cand는 0)",
+        extra=extra, bundle=bundle, columns=cols, n=len(items),
+        span_b="" if not items else ", 이 편 시간대에 받은 것", material=broadcast or "(없음)")
+    log(f"입력 {len(prompt):,}자 (주간 묶음 {len(bundle):,} · 시황 글 {len(cols):,} · 방송 {len(broadcast):,})")   # 58절 Q48
+    out, raw, keys, m = c.story_write(ctx, prompt, model, log, deadline, budget)
+    doc = c.story_doc(ctx, out, keys, m, log)
+    doc.update(kind=kind, publishAt=publish_at(day, slot), indexLine="", pointsTitle="", points=[],
+               tail=tail_out(raw, ctx, log) if tail else None)
+    if not review:
+        doc.update(takeaway="", sectors=[])
+    return doc
+
+
+def tail_out(raw, ctx, log=print):
+    """58절 Q51 tail {heading, body}. 걸린 문장은 고쳐 쓰지 않고 뺀다 (us_last와 대조). 2문장이 안 되면 None."""
+    import commentary as c
+    t = c.famous_walk((raw or {}).get("tail") or {})
+    if not isinstance(t, dict):
+        return None
+    heading = c.undash(c.unmark(c.plain(c._clean(t.get("heading"))))) or "금요일 밤 뉴욕증시"
+    body = c.plain(c._clean(t.get("body")))
+    _, _, us = ctx.week_views
+    keep = []
+    for s in c.sentences(body):
+        x = c.unmark(s)
+        p = c.sentence_problems(x, ctx, False, c.STORY_FORBIDDEN)
+        if us is not None:
+            f = c.field_number_problem(x, us)
+            if f:
+                p.append(f)
+        if not c.POLITE_END.search(x.strip()):
+            p.append("'-습니다'체가 아님")
+        p += c.speaker_problems(x, ctx)[0]
+        p = [y for y in p if not y.startswith(c.SOFT)]
+        if p:
+            log(f"    tail 문장 뺌 ({' · '.join(p)}):", s)
+            continue
+        keep.append(s)
+    if len(keep) < 2:
+        log(f"  tail: 남은 문장 {len(keep)}개 → tail 없음")
+        return None
+    return {"heading": heading, "body": c.unsign(c.marks_clean(" ".join(keep), heading, log))}
+
+
+# ---------- 한 편 (주말 편) ----------
+
+def _broadcasts(day, slot, now):
+    import commentary as c
+    f = BROADCAST_FROM.get((_d(day).weekday(), slot))
+    if not f:
+        return []
+    base = _d(day).replace(tzinfo=config.KST)
+    start = base + timedelta(days=f[0], hours=f[1], minutes=f[2])
+    return c.load_summaries(start, now)
+
+
+def run_one(day, slot, status, dry=False, force=False, log=print, out=print, model=None, rnd=1, deadline=None):
+    """주말 편 한 편. 이미 ready 주간 글이 있으면 쓰지 않는다 (dry · force 빼고). → 문서 또는 None"""
+    import commentary as c
+    kind, market = kind_of(day, slot)
+    key, free = f"{day}-{slot}", dry or force
+    wkey = (_d(day).weekday(), slot)
+    log(f"주간 시황 {key} {kind} {rnd}차" + (f", 마감 {deadline:%m-%d %H:%M}" if deadline and not free else ""))
+    old = None if dry else c.existing(key)
+    if old and old.get("kind") == kind and old.get("status") == "ready" and not force:
+        log("이미 있는 주간 글 (ready) → 끝 (다시 쓰려면 --force)")
+        return None
+    doc = {"date": day, "slot": slot, "format": "story", "kind": kind, "publishAt": publish_at(day, slot), "reason": "",
+           "title": "", "summary": "", "overview": "", "indexLine": "", "market": "", "drivers": [], "sectors": [],
+           "pointsTitle": "", "points": [], "takeaway": "", "oneLine": "", "banner": {}, "tickers": [], "sources": [],
+           "tail": None, "briefing": None, "center": None, "model": ""}
+    try:
+        now = datetime.now(config.KST)
+        if deadline and not free and now > deadline:
+            raise c.Skip("마감 넘김")
+        briefing = c.load_briefing(day, slot, log)
+        if briefing is None and wkey == (5, "pm") and rnd == 1 and not free:   # 토 1차: 묶음이 늦으면 08:00까지
+            until = now.replace(hour=BRIEFING_WAIT[0], minute=BRIEFING_WAIT[1], second=0, microsecond=0)
+            while briefing is None and datetime.now(config.KST) + timedelta(seconds=c.BRIEFING_POLL_SEC) <= until:
+                log(f"묶음 기다림 ({until:%H:%M}까지, {c.BRIEFING_POLL_SEC}초 뒤 다시)")
+                time.sleep(c.BRIEFING_POLL_SEC)
+                briefing = c.load_briefing(day, slot, log)
+        items = _broadcasts(day, slot, datetime.now(config.KST))
+        doc["briefing"] = key if briefing else None
+        doc.update(compose(day, slot, items, briefing, model, log, deadline=None if free else deadline,
+                           budget=BUDGETS.get((wkey, rnd))))
+        if deadline and not free and datetime.now(config.KST) > deadline:
+            raise c.Skip("마감 넘김")
+        doc["status"], doc["round"] = status, rnd
+    except c.Skip as e:
+        log(f"건너뜀: {e.args[0]}")
+        if old and old.get("status") == "ready" and not dry:
+            log("이미 있는 ready 글을 그대로 둠")
+            return None
+        doc.update(status="skip", reason=e.args[0], round=rnd)
+    if dry:
+        if doc["status"] != "skip":
+            out(f"\n===== 주간 시황 =====\n{markdown(doc)}\n===== 끝 =====\n")
+        out(json.dumps(doc, ensure_ascii=False, indent=2, default=str))
+        return doc
+    c.save(key, doc, log)
+    return doc
+
+
+def scheduled(status, log=print, out=print, model=None):
+    """예약 실행: 지금 시각으로 할 편을 정한다 (58절 Q46)."""
+    import commentary as c
+    if not ON:
+        log("주간 시황이 꺼져 있음 (COMMENTARY_WEEKLY) → 끝")
+        return
+    now = datetime.now(config.KST)
+    today = now.strftime("%Y-%m-%d")
+    at = lambda d, hm: _d(d).replace(hour=hm[0], minute=hm[1], tzinfo=config.KST)
+    if now.weekday() == 5 and now.hour < 12:   # 토 아침: 한국 돌아보기 (1차 07:45 · 2차 08:35)
+        rnd = 1 if (now.hour, now.minute) < (8, 20) else 2
+        doc = run_one(today, "pm", status, log=log, out=out, model=model, rnd=rnd, deadline=at(today, SAT_DEADLINE[rnd]))
+        if doc and doc.get("status") == "ready":
+            c._dispatch(today, "pm", log)
+        return
+    if now.weekday() == 5:   # 토 17:10: 일요일 두 편 1차. 발행 부르기는 일 06:00 실행이 한다
+        sun = (now + timedelta(days=1)).strftime("%Y-%m-%d")
+        for slot in ("am", "pm"):
+            run_one(sun, slot, status, log=log, out=out, model=model, rnd=1, deadline=at(sun, SUN_DEADLINE))
+        return
+    if now.weekday() == 6 and now.hour < 7:   # 일 06:00: 빠진 편만 2차, 끝나면 두 편 다 발행 부르기
+        for slot in ("am", "pm"):
+            run_one(today, slot, status, log=log, out=out, model=model, rnd=2, deadline=at(today, SUN_DEADLINE))
+        for slot in ("am", "pm"):
+            d = c.existing(f"{today}-{slot}") or {}
+            if d.get("status") == "ready" and d.get("kind"):
+                c._dispatch(today, slot, log)
+        return
+    log(f"주간 편 실행 시각이 아님 ({now:%a %H:%M}) → 끝")
+
+
+def markdown(doc):
+    """시험 결과로 보는 주간 글."""
+    import commentary as c
+    dt = _d(doc["date"])
+    what = "돌아보기" if doc.get("kind") == "week-review" else "미리 보기"
+    head = f"{dt.month}.{dt.day:02d} {'미국' if doc['slot'] == 'am' else '한국'} 주간 시황 ({what})"
+    b = doc.get("banner") or {}
+    out = [f"# {head} : {doc['title']}", "", f"_검색 설명: {doc['summary']}_", "",
+           "배너 제목 후보: " + (" | ".join(" / ".join(x) for x in b.get("titles") or []) or "(없음)"),
+           "배너 요약: " + (" · ".join(b.get("keys") or []) or "(없음)"), "",
+           f"_kind {doc.get('kind')} · publishAt {doc.get('publishAt')} · 강조: **굵게** = 결과 · ==보라== = 원인 · 해석_", "",
+           "## 한눈에 보기", "", doc["overview"], "",
+           "## " + ("한 주를 움직인 변수" if what == "돌아보기" else "다음 주 볼 것" if dt.weekday() == 6 else "이번 주 볼 것"), ""]
+    for n, d in enumerate(doc["drivers"], 1):
+        out += [f"**{n}. {d['heading']}**", "", d["body"], ""]
+    if doc.get("takeaway") or doc.get("sectors"):
+        out += ["## 업종과 주요 종목", "", f"> {doc.get('takeaway') or '(takeaway 없음)'}", ""]
+        if doc["sectors"]:
+            out += ["| 업종 | 주간 등락 (chg_pct) | 다음 주에 볼 것 |", "|---|---|---|"]
+            out += [f"| {x['name']} | {x['chg_pct']:+.2f} | {x['check']} |" for x in doc["sectors"]]
+            out.append("")
+    t = doc.get("tail") or {}
+    if t:
+        out += [f"## {t['heading']}", "", t["body"], ""]
+    size = (len(c.unmark(doc["overview"])) + sum(len(c.unmark(d["body"])) for d in doc["drivers"])
+            + len(doc.get("takeaway") or ""))
+    out += [f"글 길이: {size}자" + (f" (+ tail {len(c.unmark(t['body']))}자)" if t else ""),
+            f"종목: {' · '.join(doc['tickers'])}", f"모델: {doc['model']} · 요청 수: {doc.get('calls')}"]
+    return "\n".join(out)
+
+
+def main():
+    import commentary as c
+    ap = argparse.ArgumentParser(description="알파스코프 주간 시황 (57 · 58절)")
+    ap.add_argument("--date", help="편 날짜 YYYY-MM-DD (토 · 일 · 월). 비우면 예약 실행 (지금 시각으로 정함)")
+    ap.add_argument("--slot", choices=["am", "pm"], help="am = 미국 · pm = 한국")
+    ap.add_argument("--dry", action="store_true", help="columns에 저장하지 않고 시험 결과로만")
+    ap.add_argument("--force", action="store_true", help="이미 있음 · 마감 무시하고 다시 씀 (켠 뒤 손 실행용)")
+    ap.add_argument("--round", type=int, choices=[1, 2], default=1)
+    ap.add_argument("--model", help=f"쓸 모델 (기본 {c.STORY_MODEL})")
+    a = ap.parse_args()
+    status = os.environ.get("COMMENTARY_STATUS") or "draft-test"
+    if status not in ("draft-test", "ready"):
+        sys.exit(f"COMMENTARY_STATUS 값이 이상함: {status}")
+    if not a.date:
+        rep = private.Report("commentary", f"주간 시황 예약 {datetime.now(config.KST):%Y-%m-%d %H:%M}")
+        try:
+            scheduled(status, log=rep.log, out=rep.line, model=a.model)
+        finally:
+            rep.save()
+        return
+    if not a.slot or not kind_of(a.date, a.slot):
+        sys.exit("주간 편은 토 pm · 일 am · 일 pm · 월 am 이다 (--date · --slot)")
+    if not (a.dry or a.force or ON):
+        sys.exit("주간 시황이 꺼져 있음 (COMMENTARY_WEEKLY). 시험은 --dry로")
+    rep = private.Report("commentary", f"주간 시황 {a.date}-{a.slot} {'시험 (dry)' if a.dry else '쓰는 과정'}")
+    try:
+        if owned(a.date, a.slot):
+            run_one(a.date, a.slot, status, dry=a.dry, force=a.force, log=rep.log, out=rep.line, model=a.model, rnd=a.round)
+        else:   # 월요일 아침: 평일 아침 편 실행 그대로, 글만 주간 미리 보기 틀로
+            c.run(a.date, a.slot, status, force=a.force, dry=a.dry, log=rep.log, out=rep.line, model=a.model,
+                  rnd=a.round, week=True)
+    finally:
+        rep.save()
+
+
+if __name__ == "__main__":
+    main()

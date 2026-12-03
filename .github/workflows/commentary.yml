@@ -55,6 +55,10 @@ on:
         description: "바깥 예약기용 (사람은 끄고 쓴다)"
         type: boolean
         default: false
+      weekly:
+        description: "주간 시황 (57 · 58절): 토 pm · 일 am · 일 pm · 월 am. date · slot을 주고 dry로 시험. 비우면 예약 실행(켠 뒤)"
+        type: boolean
+        default: false
 
 concurrency:
   group: commentary
@@ -81,6 +85,18 @@ jobs:
       - name: 시황 해설 쓰기
         working-directory: worker
         run: |
+          if [ "$WEEKLY" = "true" ]; then
+            # 주간 시황 (worker/weekly.py). date가 없으면 예약 실행: 지금 시각으로 할 편을 정한다 (COMMENTARY_WEEKLY가 꺼져 있으면 끝)
+            args=""
+            [ -n "$DAY" ] && args="--date $DAY --slot $SLOT"
+            [ "$FORCE" = "true" ] && args="$args --force"
+            [ "$DRY" = "true" ] && args="$args --dry"
+            [ -n "$MODEL" ] && args="$args --model $MODEL"
+            [ -n "$ROUND" ] && args="$args --round $ROUND"
+            echo "python weekly.py $args"
+            python weekly.py $args
+            exit $?
+          fi
           args="--slot ${SLOT:-auto}"
           [ -n "$DAY" ] && args="$args --date $DAY"
           [ "$FORCE" = "true" ] && args="$args --force"
@@ -101,6 +117,9 @@ jobs:
           MODEL: ${{ inputs.model }}
           ROUND: ${{ inputs.round }}
           RECHECK: ${{ inputs.recheck }}
+          WEEKLY: ${{ inputs.weekly }}
+          # 주간 시황 켜기 (58절). 비우면 꺼짐: 평일 실행 그대로 · 주간 편은 dry · force 손 실행만. 켤 때 cron-trigger 시각도 같이 더한다
+          COMMENTARY_WEEKLY: ${{ vars.COMMENTARY_WEEKLY }}
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_API_KEY_BACKUP: ${{ secrets.GEMINI_API_KEY_BACKUP }}   # 없어도 됨 (없으면 기본 키만)

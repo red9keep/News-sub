@@ -1748,7 +1748,7 @@ def story_problems(out, ctx):
         mark, s = s, unmark(s)   # 28절: 검사는 강조 표시를 뗀 글로. 걸린 문장은 원래(표시 있는) 글로 돌려준다
         p = sentence_problems(s, ctx, title, STORY_FORBIDDEN)
         if mark not in lists:   # 12-01: 지수 · 업종 · 종목 이름 뒤 숫자는 묶음 그 칸 값 · 부호와 맞아야 한다
-            x = field_number_problem(s, ctx)
+            x = getattr(ctx, "field_check", field_number_problem)(s, ctx)   # 주간 편은 주간 · 요일별 값 (weekly.py)
             if x:
                 p.append(x)
         if not any(x.startswith("재료에 없는 숫자") for x in p):
@@ -1852,6 +1852,12 @@ def story_compose(day, slot, items, briefing, model=None, log=print, deadline=No
                                  checks_rule=checks_rule, sectors_rule=sectors_rule,
                                  drivers_rule=drivers_rule,
                                  driver_cands="\n".join(c["text"] for c in ctx.driver_cands) or "(없음 → 재료에서 직접 고른다, cand는 0)")
+    out, _, keys, m = story_write(ctx, prompt, model, log, deadline, budget)
+    return story_doc(ctx, out, keys, m, log)
+
+
+def story_write(ctx, prompt, model=None, log=print, deadline=None, budget=STORY_BUDGET):
+    """프롬프트 → 검사를 마친 글 (out, 마지막 AI 답 raw, keys, 글을 쓴 모델). 주간 편(weekly.py)도 같이 쓴다."""
     import time
     m = model or STORY_MODEL
     if m.startswith("nvidia:"):
@@ -1897,7 +1903,7 @@ def story_compose(day, slot, items, briefing, model=None, log=print, deadline=No
                 raw, out = raw2, out2
                 found = story_problems(out, ctx)
                 trail.append((f"{turn}번째 고쳐 쓰기 뒤", field_hits(found), ctx.field_n))
-            if day <= FIELD_LOG_UNTIL:   # 숫자만이라 공개 로그에도 찍힌다. 걸린 문장은 둘째 인자 (trials에만)
+            if ctx.day <= FIELD_LOG_UNTIL:   # 숫자만이라 공개 로그에도 찍힌다. 걸린 문장은 둘째 인자 (trials에만)
                 log("  묶음 칸 대조: " + " → ".join(f"{w} 대조 {n}개 · 걸림 {len(xs)}개" for w, xs, n in trail)
                     + ((" (남은 문장은 뺌 · 제목이면 처음부터 다시 씀)" if trail[-1][1] else " (고쳐 써서 모두 풀림)")
                        if any(xs for _, xs, _ in trail) else "")
@@ -1953,7 +1959,12 @@ def story_compose(day, slot, items, briefing, model=None, log=print, deadline=No
     log("요청 수: " + " · ".join(f"{k['name']} {k['used']}번" for k in keys) + f" (키마다 상한 {budget})"
         + (f" · {fb} " + " · ".join(f"{k['name']} {k['fb']}번" for k in keys) + f" (상한 {STORY_FALLBACK_BUDGET})"
            if any(k["fb"] for k in keys) else ""))
-    m = cur   # 글을 쓴 모델 (예비 모델로 썼으면 model 칸에 그 모델)
+    return out, raw, keys, cur   # cur: 글을 쓴 모델 (예비 모델로 썼으면 model 칸에 그 모델)
+
+
+def story_doc(ctx, out, keys, m, log=print):
+    """검사를 마친 글 → columns 문서 칸 (status 제외)."""
+    day, slot, items = ctx.day, ctx.slot, ctx.items
     size = len(unmark(out["overview"])) + sum(len(unmark(d["body"])) for d in out["drivers"]) + len(out["takeaway"])
     log(f"글 길이 {size}자 (28절 {STORY_LEN[0]} ~ {STORY_LEN[1]}자) · 변수 {len(out['drivers'])}개 · takeaway {'있음' if out['takeaway'] else '없음'}")
     # 같은 지표 두 값 · 이름 두 표기 (14절 2번 · 7번)
@@ -1974,7 +1985,7 @@ def story_compose(day, slot, items, briefing, model=None, log=print, deadline=No
     sources = list(dict.fromkeys(items[n - 1]["id"] for n in out["sources"] if 1 <= n <= len(items)))
     banner = banner_out(out["banner"], log)
     return {
-        "date": day, "slot": slot, "reason": "", "format": "story", "briefing": f"{day}-{slot}" if briefing else None,
+        "date": day, "slot": slot, "reason": "", "format": "story", "briefing": f"{day}-{slot}" if ctx.briefing else None,
         "center": {"category": ctx.center["category"], "label": ctx.center["label"],
                    "channels": ctx.center["channels"]} if ctx.center else None,
         "title": undash(fix(out["title"])),   # 19절 Q22: 그날 주제만. 날짜 · 편 이름은 블로그가 붙인다
@@ -2046,9 +2057,16 @@ def existing(key):
     return (snap.to_dict() or {}) if snap.exists else None
 
 
-def run(day, slot, status, force=False, dry=False, log=print, out=print, model=None, rnd=None):
+def run(day, slot, status, force=False, dry=False, log=print, out=print, model=None, rnd=None, week=False):
     """한 편 쓰기. dry면 저장하지 않고 글을 out으로 (시험 결과). force · dry면 마감 · 쓰는 시각을 보지 않는다.
-    rnd: 1차 (아침 07:40 · 저녁 16:55 마감) · 2차 (아침 08:30 · 저녁 20:40 마감). 비우면 지금 시각으로 정한다."""
+    rnd: 1차 (아침 07:40 · 저녁 16:55 마감) · 2차 (아침 08:30 · 저녁 20:40 마감). 비우면 지금 시각으로 정한다.
+    week: 월요일 아침 편을 주간 미리 보기로 쓴다 (57 · 58절). 주간 시황을 켜면(COMMENTARY_WEEKLY) 늘 그렇다"""
+    import weekly
+    if weekly.ON and weekly.owned(day, slot):
+        # 58절 Q50: 토 pm · 일 am · 일 pm은 주간 편 자리. 평일용 실행(16:40 · 20:30 · 일요일 아침)은 읽지도 쓰지도 않는다
+        log(f"시황 해설 {day}-{slot}: 주간 편 자리 ({weekly.kind_of(day, slot)[0]}) → 평일 실행은 쓰지 않고 끝")
+        return None
+    week = (week or weekly.ON) and weekly.kind_of(day, slot) is not None
     key = f"{day}-{slot}"
     start, end = window(day, slot)
     now = datetime.now(config.KST)
@@ -2107,8 +2125,9 @@ def run(day, slot, status, force=False, dry=False, log=print, out=print, model=N
             log(f"1차 뒤 새 영상 {len(new)}개" + (" · 1차에 없던 묶음 생김" if got else ""))
         log(f"재료 영상 {len(items)}개, 묶음 {'있음' if briefing else '없음'}")
         doc["briefing"] = f"{day}-{slot}" if briefing else None
-        doc.update(story_compose(day, slot, items, briefing, model, log, deadline=None if free else end,
-                                 budget=STORY_BUDGETS.get((slot, rnd), STORY_BUDGET)))
+        write = weekly.compose if week else story_compose   # 월요일 아침 = 미국 이번 주 미리 보기 (57절)
+        doc.update(write(day, slot, items, briefing, model, log, deadline=None if free else end,
+                         budget=STORY_BUDGETS.get((slot, rnd), STORY_BUDGET)))
         if not free and datetime.now(config.KST) > end:
             raise Skip("마감 넘김")
         doc["status"] = status
@@ -2123,7 +2142,8 @@ def run(day, slot, status, force=False, dry=False, log=print, out=print, model=N
                    sectors=[], points=[], takeaway="", oneLine="", banner={}, tickers=[], sources=[])
     if dry:
         if doc["status"] != "skip":
-            out(f"\n===== 시황 글 =====\n{story_markdown(doc)}\n===== 끝 =====\n")
+            md = weekly.markdown(doc) if doc.get("kind") else story_markdown(doc)
+            out(f"\n===== 시황 글 =====\n{md}\n===== 끝 =====\n")
         out(json.dumps(doc, ensure_ascii=False, indent=2, default=str))
         return doc
     save(key, doc, log)
