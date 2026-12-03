@@ -352,6 +352,13 @@ def compose(day, slot, items, briefing, model=None, log=print, deadline=None, bu
     ctx.numbers = summarize.source_numbers(ctx.material + "\n" + bundle)
     ctx.numbers += [("n", float(v)) for v in (500, 2000, 100, 200, 50, 30)]
     ctx.numbers += [(k, abs(v)) for v in c._json_numbers(briefing) for k in ("n", "%")]
+    # 60절 시험: week.figures 외국인 순매수 -16404 (unit 억원) → 글의 '1조 6,404억'은 1.6404e12로 읽힌다
+    for x in w.get("figures") or []:
+        unit = str(x.get("unit") or "")
+        scale = 1e8 if unit.startswith("억") else 1e12 if unit.startswith("조") else None
+        for v in (x.get("v"), x.get("chg_week")):
+            if scale and isinstance(v, (int, float)):
+                ctx.numbers.append(("n", abs(v) * scale))
     for k, d in main_cols + extra_cols:   # 시황 글은 이미 채널 2곳 대조를 거친 글 → 비위 주장 대조에서 한 곳으로 센다
         ctx.channel_text[f"시황 글 {k}"] = column_text(k, d)
     nw = briefing.get("next_week") or {}
