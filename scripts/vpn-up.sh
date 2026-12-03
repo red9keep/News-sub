@@ -112,44 +112,82 @@ swanctl --load-all >/tmp/swanctl-load.log 2>&1 || {
   grep -vi "secret" /tmp/swanctl-load.log | tail -n 15
   fail "swanctl 설정 읽기 실패"
 }
-swanctl --initiate --child home --timeout 60 >/tmp/ipsec.log 2>&1
-# 실패해도 0으로 끝나는 경우를 피해 실제 연결 상태로 판단한다
-if ! swanctl --list-sas --ike home 2>/dev/null | grep -q "INSTALLED"; then
-  echo "--- IPsec 기록 (공유기 주소는 *** 로 가려짐) ---"
-  grep -vi "psk\|secret" /tmp/ipsec.log | tail -n 25
-  if grep -q "received" /tmp/ipsec.log; then
-    fail "IPsec 협상 실패 - 공유기가 응답은 함 (비밀키 · 암호화 방식 확인)"
-  else
-    fail "IPsec 협상 실패 - 공유기가 전혀 응답하지 않음 (공유기 L2TP · IPSec 실행 여부, 포트 UDP 500/4500 확인)"
-  fi
-fi
-
-echo "[5/6] L2TP 로그인"
 mkdir -p /var/run/xl2tpd
-systemctl restart xl2tpd || service xl2tpd restart
-sleep 2
-echo "c home" > /var/run/xl2tpd/l2tp-control
+
+# 접속 한 번 (IPsec → L2TP → 경로 → 집 IP 확인). 실패하면 ERR에 까닭을 남기고 1을 돌려준다
+ERR=""
 LOCAL_IP=""
-for _ in $(seq 1 30); do
-  LOCAL_IP=$(ip -4 -o addr show ppp0 2>/dev/null | awk '{print $4}' | cut -d/ -f1)
-  [ -n "$LOCAL_IP" ] && break
-  sleep 1
-done
-[ -n "$LOCAL_IP" ] || {
-  echo "--- pppd 기록 (계정 이름 길이: ${#VPN_USER}자, 암호 길이: ${#VPN_PASSWORD}자) ---"
-  journalctl --no-pager -n 60 2>/dev/null | grep -E "pppd|xl2tpd" | grep -viE "password|secret"
-  fail "L2TP 로그인 실패 (VPN 계정 · 암호 확인)"
+connect_once() {
+  swanctl --initiate --child home --timeout 60 >/tmp/ipsec.log 2>&1
+  # 실패해도 0으로 끝나는 경우를 피해 실제 연결 상태로 판단한다
+  if ! swanctl --list-sas --ike home 2>/dev/null | grep -q "INSTALLED"; then
+    echo "--- IPsec 기록 (공유기 주소는 *** 로 가려짐) ---"
+    grep -vi "psk\|secret" /tmp/ipsec.log | tail -n 25
+    if grep -q "received" /tmp/ipsec.log; then
+      ERR="IPsec 협상 실패 - 공유기가 응답은 함 (비밀키 · 암호화 방식 확인)"
+    else
+      ERR="IPsec 협상 실패 - 공유기가 전혀 응답하지 않음 (공유기 L2TP · IPSec 실행 여부, 포트 UDP 500/4500 확인)"
+    fi
+    return 1
+  fi
+
+  echo "[5/6] L2TP 로그인"
+  systemctl restart xl2tpd || service xl2tpd restart
+  sleep 2
+  echo "c home" > /var/run/xl2tpd/l2tp-control
+  # 주소를 받고 링크가 UP이 될 때까지 기다린다 (12-02: 주소만 받고 링크가 내려가 경로 추가 실패)
+  LOCAL_IP=""
+  for _ in $(seq 1 30); do
+    LOCAL_IP=$(ip -4 -o addr show ppp0 2>/dev/null | awk '{print $4}' | cut -d/ -f1)
+    [ -n "$LOCAL_IP" ] && ip -o link show ppp0 2>/dev/null | grep -q "[<,]UP[,>]" && break
+    LOCAL_IP=""
+    sleep 1
+  done
+  if [ -z "$LOCAL_IP" ]; then
+    echo "--- pppd 기록 (계정 이름 길이: ${#VPN_USER}자, 암호 길이: ${#VPN_PASSWORD}자) ---"
+    journalctl --no-pager -n 60 2>/dev/null | grep -E "pppd|xl2tpd" | grep -viE "password|secret"
+    ERR="L2TP 로그인 실패 (VPN 계정 · 암호 확인)"
+    return 1
+  fi
+
+  # VPN 쪽 주소에서 출발하는 요청만 ppp0으로 내보낸다
+  if ! ip route replace default dev ppp0 table 100; then
+    ERR="ppp0 경로 추가 실패 - 접속 직후 VPN 링크가 끊김"
+    return 1
+  fi
+  ip rule add from "$LOCAL_IP" table 100 priority 100
+
+  echo "[6/6] 집 IP로 나가는지 확인"
+  EGRESS=$(curl -s --max-time 20 --interface "$LOCAL_IP" https://api.ipify.org || true)
+  [ -n "$EGRESS" ] && echo "::add-mask::$EGRESS"
+  if [ -z "$EGRESS" ]; then
+    ERR="VPN으로 인터넷에 나가지 못함 (공유기 인터넷 · 경로 확인)"
+    return 1
+  fi
+  if [ "$EGRESS" != "$SERVER_IP" ]; then
+    ERR="나가는 IP가 공유기 IP와 다름 (DDNS가 옛 IP를 가리키는지 확인)"
+    return 1
+  fi
+  return 0
 }
 
-# VPN 쪽 주소에서 출발하는 요청만 ppp0으로 내보낸다
-ip route replace default dev ppp0 table 100
-ip rule add from "$LOCAL_IP" table 100 priority 100
+# 다시 시도하기 전에 반쯤 열린 연결 · 경로를 치운다
+disconnect() {
+  echo "d home" > /var/run/xl2tpd/l2tp-control 2>/dev/null
+  [ -n "$LOCAL_IP" ] && ip rule del from "$LOCAL_IP" table 100 priority 100 2>/dev/null
+  ip route flush table 100 2>/dev/null
+  swanctl --terminate --ike home --timeout 10 >/dev/null 2>&1
+  systemctl stop xl2tpd 2>/dev/null
+}
 
-echo "[6/6] 집 IP로 나가는지 확인"
-EGRESS=$(curl -s --max-time 20 --interface "$LOCAL_IP" https://api.ipify.org || true)
-[ -n "$EGRESS" ] && echo "::add-mask::$EGRESS"
-[ -n "$EGRESS" ] || fail "VPN으로 인터넷에 나가지 못함 (공유기 인터넷 · 경로 확인)"
-[ "$EGRESS" = "$SERVER_IP" ] || fail "나가는 IP가 공유기 IP와 다름 (DDNS가 옛 IP를 가리키는지 확인)"
+if ! connect_once; then
+  # 순간 끊김(12-02 18:15)은 다시 붙으면 되므로 한 번만 더 시도한다
+  echo "::warning::VPN 첫 시도 실패 - $ERR. 15초 뒤 한 번 더 시도합니다"
+  disconnect
+  sleep 15
+  echo "[4/6] IPsec 연결 (다시 시도)"
+  connect_once || fail "$ERR (두 번 시도)"
+fi
 
 echo "VPN 연결 완료: 유튜브 요청은 집 IP로 나갑니다"
 out "ok=true"
