@@ -14,6 +14,7 @@
 """
 import argparse
 import json
+import os
 import re
 import sys
 import time
@@ -107,6 +108,16 @@ def load_summaries(start, end):
 def load_briefing(day, slot, log=print):
     """블로그 묶음 파일. 없음(404) · 깨짐 · 그날 것이 아님이면 None → 방송만으로 쓴다."""
     key = f"{day}-{slot}"
+    local = os.environ.get("BRIEFING_DIR")   # 59절: 표본 묶음 시험 (gh-pages에 없는 묶음을 저장소 폴더에서 읽음, dry 전용)
+    if local:
+        path = os.path.join(local, f"{key}.json")
+        if not os.path.exists(path):
+            log(f"묶음 파일 없음 ({path}) → 방송만으로")
+            return None
+        with open(path, encoding="utf-8") as f:
+            b = json.load(f)
+        log(f"묶음 파일: {path} (표본)")
+        return b if b.get("date") == day and b.get("slot") == slot else None
     try:
         r = requests.get(BRIEFING_URL.format(key=key), timeout=15)
     except requests.RequestException as e:
@@ -2180,6 +2191,8 @@ def main():
     if status not in ("draft-test", "ready"):
         sys.exit(f"COMMENTARY_STATUS 값이 이상함: {status}")
     dry = a.dry or a.story
+    if os.environ.get("BRIEFING_DIR") and not dry:
+        sys.exit("표본 묶음(BRIEFING_DIR)은 dry 시험에서만 쓴다")
     if a.recheck:
         rep = private.Report("commentary", f"시황 해설 {day}-{slot} 다시 대조")
         try:

@@ -263,6 +263,9 @@ def _numbers_rule(b, kind, market):
     if market == "KR" and w.get("figures"):
         r += (" 외국인 순매수 주간 합 · 원/달러 주간 변화는 week.figures 값을 쓴다. 외국인 순매수는 days에 적힌 날까지의 합이라 "
               "그 마지막 날을 밝혀 쓴다 ('목요일까지 외국인은 …').")
+    derived = [str(x.get("name")) for x in w.get("indices") or [] if x.get("prev_basis") == "derived"]
+    if derived:   # 59절: 지난주 묶음이 없어 되짚은 기준 → 주간 등락 숫자를 쓰지 않는다
+        r += f" {' · '.join(derived)}의 주간 등락은 기준 종가가 되짚은 값이라 숫자로 쓰지 않는다 (오름 · 내림 방향만)."
     if w.get("missing_days"):
         r += f" 데이터가 빠진 날({', '.join(map(str, w['missing_days']))})이 있다. 주간 숫자는 그날을 빼고 셈한 값이고, 그날 일은 숫자로 쓰지 않는다."
     if kind == "week-review" and market == "KR" and b.get("us_last"):
@@ -582,6 +585,8 @@ def main():
         return
     if not a.slot or not kind_of(a.date, a.slot):
         sys.exit("주간 편은 토 pm · 일 am · 일 pm · 월 am 이다 (--date · --slot)")
+    if os.environ.get("BRIEFING_DIR") and not a.dry:
+        sys.exit("표본 묶음(BRIEFING_DIR)은 dry 시험에서만 쓴다")
     if not (a.dry or a.force or ON):
         sys.exit("주간 시황이 꺼져 있음 (COMMENTARY_WEEKLY). 시험은 --dry로")
     rep = private.Report("commentary", f"주간 시황 {a.date}-{a.slot} {'시험 (dry)' if a.dry else '쓰는 과정'}")

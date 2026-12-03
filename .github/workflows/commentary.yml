@@ -59,6 +59,10 @@ on:
         description: "주간 시황 (57 · 58절): 토 pm · 일 am · 일 pm · 월 am. date · slot을 주고 dry로 시험. 비우면 예약 실행(켠 뒤)"
         type: boolean
         default: false
+      briefing_dir:
+        description: "표본 묶음 폴더 (worker 기준, 예: samples/weekly-2026-11-28). dry 시험에서만 (59절)"
+        type: string
+        default: ""
 
 concurrency:
   group: commentary
@@ -118,6 +122,7 @@ jobs:
           ROUND: ${{ inputs.round }}
           RECHECK: ${{ inputs.recheck }}
           WEEKLY: ${{ inputs.weekly }}
+          BRIEFING_DIR: ${{ inputs.briefing_dir }}
           # 주간 시황 켜기 (58절). 비우면 꺼짐: 평일 실행 그대로 · 주간 편은 dry · force 손 실행만. 켤 때 cron-trigger 시각도 같이 더한다
           COMMENTARY_WEEKLY: ${{ vars.COMMENTARY_WEEKLY }}
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
