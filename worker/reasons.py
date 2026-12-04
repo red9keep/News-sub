@@ -57,7 +57,7 @@ KNOWN = (
      "직접 할 일: 받아쓰기 모델(변수 GEMINI_MODEL) 바꾸기"),
     (("is not found for api version", "404 not_found"), "Gemini 모델 이름이 없음 (404)",
      "직접 할 일: trial llm-models로 지금 있는 모델 이름을 보고 변수 GEMINI_MODEL · GEMINI_TEXT_MODEL 고치기"),
-    (("'code': 410", "410 gone"), "Gemini · NVIDIA 모델이 종료됨 (410)",
+    (("'code': 410", "410 gone", "\"status\":410", "reached its end of life"), "Gemini · NVIDIA 모델이 종료됨 (410)",
      "직접 할 일: trial llm-models로 새 모델 이름을 보고 변수 고치기"),
     (("503", "unavailable", "overloaded", "high demand"), "Gemini 서버 혼잡 (503)",
      GOOGLE_SIDE),
