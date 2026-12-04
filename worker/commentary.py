@@ -50,6 +50,17 @@ BRIEFING_POLL_SEC = 150
 AM1_END = (0, 7, 40)
 AM1_BRIEFING_WAIT = (7, 25)
 ROUND1 = {"am": (AM1_END, AM1_BRIEFING_WAIT), "pm": (PM1_END, PM1_BRIEFING_WAIT)}
+# 정시 실행 시각 (cron-trigger COMMENTARY 표와 같게). 61절 다시 쓰기 한도 셈 · 기한에 쓴다
+RUN_TIMES = {("am", 1): (7, 10), ("am", 2): (8, 10), ("pm", 1): (16, 40), ("pm", 2): (20, 30)}
+# 61절 다시 쓰기 (12-04): Hydrogen 하루(17:00 ~ 17:00) 키마다 20회에서 정시 실행 상한 · 받아쓰기 예비 몫을 늘 남긴다
+HYDROGEN_DAY = 20
+RETRY_RESERVE = 3   # 받아쓰기 예비(4-hydrogen) · 손 시험 몫
+RETRY_MIN = 2       # 이만큼 남은 키만 쓴다 (글 1 + 고쳐 쓰기 1)
+RETRY_MAX = 5
+RETRY_NEED_MIN = 8  # 다시 쓰기를 시작하려면 끝내야 하는 시각까지 이만큼 남아야 한다
+# 다시 쓰기를 할 수 있는 때 (시작, 끝내야 하는 시각). 정시 실행 뒤 · 09:20 · 12:20 실행 (61절 표)
+RETRY_WINDOWS = [((7, 0), (7, 55)), ((8, 0), (9, 15)), ((9, 15), (10, 0)), ((12, 0), (13, 0)),
+                 ((16, 30), (17, 0)), ((20, 20), (22, 0))]
 
 
 def pm_round(now):
@@ -840,13 +851,27 @@ class OutOfBudget(llm.LLMError):
     """모든 키가 이 편 요청 상한을 다 씀. 기다려도 소용없다."""
 
 
+# 61절 다시 쓰기: 키마다 남은 몫 {키 이름: 상한}. 있으면 기본 모델 상한을 키마다 이 값으로 (budget보다 작을 때)
+RETRY_CAPS = None
+# 61절 다시 쓰기: 한 번만 시도 — 안 되면 쉬지 않고, 예비 모델(3.6 Flash)도 쓰지 않고 바로 skip
+NO_WAIT = False
+# 이번 실행에서 쓴 키 목록 (story_keys가 채움). run이 tries 칸에 키별 요청 수를 적을 때 본다
+RUN_KEYS = []
+
+
 def story_keys():
     """[{name, key, used}] — 기본 키, 그다음 예비 키(GEMINI_API_KEY_BACKUP, 있으면). used = 이 편에서 보낸 요청 수."""
+    global RUN_KEYS
     if config.LLM_PROVIDER == "nvidia":
-        return [{"name": "NVIDIA 키", "key": None, "used": 0, "fb": 0}]
-    keys = [{"name": "기본 키", "key": config.GEMINI_API_KEY, "used": 0, "fb": 0}]
-    if config.GEMINI_API_KEY_BACKUP and config.GEMINI_API_KEY_BACKUP != config.GEMINI_API_KEY:
-        keys.append({"name": "예비 키", "key": config.GEMINI_API_KEY_BACKUP, "used": 0, "fb": 0})
+        keys = [{"name": "NVIDIA 키", "key": None, "used": 0, "fb": 0}]
+    else:
+        keys = [{"name": "기본 키", "key": config.GEMINI_API_KEY, "used": 0, "fb": 0}]
+        if config.GEMINI_API_KEY_BACKUP and config.GEMINI_API_KEY_BACKUP != config.GEMINI_API_KEY:
+            keys.append({"name": "예비 키", "key": config.GEMINI_API_KEY_BACKUP, "used": 0, "fb": 0})
+    if RETRY_CAPS is not None:
+        for k in keys:
+            k["cap"] = RETRY_CAPS.get(k["name"], 0)
+    RUN_KEYS = keys
     return keys
 
 
@@ -858,10 +883,13 @@ def story_call(prompt, what, keys, log, budget=STORY_BUDGET, field="used", model
     if model:
         config.GEMINI_TEXT_MODEL = model
     last = None
+
+    def cap(k):   # 61절 다시 쓰기는 키마다 남은 몫이 상한
+        return min(budget, k["cap"]) if field == "used" and "cap" in k else budget
     for i, k in enumerate(list(keys)):
-        left = budget - k[field]
+        left = cap(k) - k[field]
         if left <= 0:
-            log(f"  {k['name']}: 이 편 요청 {budget}번을 다 씀" + (" → 다음 키로" if i + 1 < len(keys) else ""))
+            log(f"  {k['name']}: 이 편 요청 {cap(k)}번을 다 씀" + (" → 다음 키로" if i + 1 < len(keys) else ""))
             continue
         if k["key"] is not None:
             config.GEMINI_API_KEY, transcribe._client = k["key"], None
@@ -878,8 +906,9 @@ def story_call(prompt, what, keys, log, budget=STORY_BUDGET, field="used", model
         if i:
             keys.insert(0, keys.pop(i))
         return r
-    if all(k[field] >= budget for k in keys):
-        raise OutOfBudget(f"모든 키가 이 편 요청 상한 {budget}번을 다 씀")
+    if all(k[field] >= cap(k) for k in keys):
+        caps = " · ".join("%s %d" % (k["name"], cap(k)) for k in keys)
+        raise OutOfBudget(f"모든 키가 이 편 요청 상한을 다 씀 ({caps})")
     raise last
 
 STORY_RULES = """글쓰기 규칙:
@@ -1876,7 +1905,7 @@ def story_write(ctx, prompt, model=None, log=print, deadline=None, budget=STORY_
     config.GEMINI_TEXT_MODEL, config.GEMINI_TEXT_FALLBACK = m, "off"
     keys, main_key = story_keys(), config.GEMINI_API_KEY
     started, rewrites = time.monotonic(), 0
-    fb = STORY_FALLBACK if not model and config.LLM_PROVIDER != "nvidia" and STORY_FALLBACK != m else None
+    fb = STORY_FALLBACK if not model and config.LLM_PROVIDER != "nvidia" and STORY_FALLBACK != m and not NO_WAIT else None
     cur, fb_out, main_err = m, False, None   # cur: 지금 쓰는 모델 · fb_out: 예비 모델 상한을 다 씀
 
     def call(prompt, what):
@@ -1942,6 +1971,10 @@ def story_write(ctx, prompt, model=None, log=print, deadline=None, budget=STORY_
                 out = story_ok(story_drop(out, found))
             break
         except llm.LLMError as e:   # 두 키 모두 안 됨 (한도 · 혼잡) → 예비 모델로 한 번, 그래도 안 되면 쉬었다가 다시
+            if NO_WAIT:   # 61절 다시 쓰기: 한 번만. 다음 기회로 넘긴다
+                config.GEMINI_API_KEY = main_key
+                log(f"  {m}: 호출이 안 됨 ({e}) → 다시 쓰기는 다음 기회로")
+                raise Skip("호출 실패") from e
             if cur == m and fb and not fb_out and not late():
                 log(f"  {m}: 모든 키로 호출 실패 ({e}) → 쉬기 전에 {fb}로 이 편을 써 봄")
                 cur, main_err = fb, e
@@ -2061,6 +2094,14 @@ def save(key, doc, log=print):
     log(f"저장: columns/{key} rev {rev} status {doc['status']}" + (f" ({doc['reason']})" if doc.get("reason") else ""))
 
 
+def _note_try(key, old, entry, log=print):
+    """글은 그대로 두고 tries · busy 칸만 고친다 (rev · createdAt 그대로, 블로그가 다시 쓸 일 없음)."""
+    import store
+    upd = _with_try({}, old, entry)
+    store.init().collection("columns").document(key).update(upd)
+    log(f"tries에 이 실행을 더함 (rev 그대로): {entry['run']} {entry['result']}")
+
+
 def existing(key):
     """이미 있는 편 (dict). 없으면 None."""
     import store
@@ -2068,11 +2109,178 @@ def existing(key):
     return (snap.to_dict() or {}) if snap.exists else None
 
 
-def run(day, slot, status, force=False, dry=False, log=print, out=print, model=None, rnd=None, week=False):
+# ---------- 61절: 시도 기록 · 503 skip 편 다시 쓰기 ----------
+
+def retry_until(day, slot):
+    """'호출 실패' skip 편을 다시 쓸 수 있는 마지막 때 = 같은 시장 다음 편 1차 실행 (아침 다음 날 07:10 · 저녁 다음 날 16:40)."""
+    base = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=config.KST) + timedelta(days=1)
+    h, m = RUN_TIMES[(slot, 1)]
+    return base.replace(hour=h, minute=m)
+
+
+def _try_entry(t0, label, r0, result):
+    """tries 칸 한 줄: 이 실행의 시작 시각 · 키별 요청 수 · 503 · 429 수 · 결과."""
+    got = {c: n - r0.get(c, 0) for c, n in llm.responses.items() if n - r0.get(c, 0)}
+    e = {"at": t0.isoformat(timespec="seconds"), "run": label,
+         "calls": {k["name"]: k["used"] for k in RUN_KEYS},
+         "n503": sum(n for c, n in got.items() if c >= 500), "n429": got.get(429, 0), "result": result}
+    if any(k["fb"] for k in RUN_KEYS):
+        e["fb"] = {k["name"]: k["fb"] for k in RUN_KEYS}
+    return e
+
+
+def _fail_reason(entry):
+    """Q56: '호출 실패' 뒤에 까닭. 5xx가 한 번이라도 있으면 혼잡, 429만이면 한도."""
+    if entry["n503"]:
+        return "호출 실패 (503 혼잡)"
+    if entry["n429"]:
+        return "호출 실패 (429 한도)"
+    return "호출 실패 (기타)"
+
+
+def _with_try(doc, prev, entry):
+    """문서에 tries 한 줄을 더하고 busy(503 합)를 다시 셈. 옛 줄은 prev(이미 있는 문서)에서."""
+    tries = list((prev or {}).get("tries") or []) + [entry]
+    doc["tries"], doc["busy"] = tries, sum(int(t.get("n503") or 0) for t in tries)
+    return doc
+
+
+def retry_on():
+    """다시 쓰기 스위치 (GitHub 변수 COMMENTARY_RETRY). 꺼져 있으면 dry 시험만 된다."""
+    import os
+    return (os.environ.get("COMMENTARY_RETRY") or "").strip().lower() in ("1", "on", "true", "yes")
+
+
+def retry_stop(now):
+    """지금 다시 쓰기를 해도 되는 때면 끝내야 하는 시각, 아니면 None."""
+    import weekly
+    hm = (now.hour, now.minute)
+    for (a, b) in RETRY_WINDOWS:
+        if a <= hm < b:
+            if weekly.ON and now.weekday() == 5 and b == (7, 55):
+                b = (7, 40)   # 토요일 07:45 주간 한국 돌아보기와 한 줄에 서지 않게 (58절)
+            return now.replace(hour=b[0], minute=b[1], second=0, microsecond=0)
+    return None
+
+
+def hydrogen_day(now):
+    """Hydrogen 하루 (KST 17:00 ~ 다음 날 17:00) 시작 · 끝."""
+    start = now.replace(hour=17, minute=0, second=0, microsecond=0)
+    if now < start:
+        start -= timedelta(days=1)
+    return start, start + timedelta(days=1)
+
+
+def retry_caps(now, log=print):
+    """키마다 다시 쓰기 몫 = 20 − 이 하루에 이미 보낸 요청 − 이 하루에 남은 정시 실행 상한 − RETRY_RESERVE (61절).
+    (몫 {키 이름: n}, 읽은 문서 {key: doc})"""
+    import weekly
+    start, end = hydrogen_day(now)
+    docs = {}
+
+    def doc(day, slot):
+        key = f"{day:%Y-%m-%d}-{slot}"
+        if key not in docs:
+            docs[key] = existing(key)
+        return docs[key]
+    d0 = start.date()
+    for dd in (-1, 0, 1):
+        for slot in ("am", "pm"):
+            doc(d0 + timedelta(days=dd), slot)
+    names = [k["name"] for k in story_keys()]
+    used = {n: 0 for n in names}
+    for d in docs.values():
+        for t in (d or {}).get("tries") or []:
+            try:
+                at = datetime.fromisoformat(t["at"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if start <= at < now:
+                for n, c in (t.get("calls") or {}).items():
+                    if n in used:
+                        used[n] += int(c or 0)
+    remaining, guessed = [], []
+    for dd in (0, 1):
+        day = d0 + timedelta(days=dd)
+        for (slot, r), (h, m) in RUN_TIMES.items():
+            t = datetime(day.year, day.month, day.day, h, m, tzinfo=config.KST)
+            if not (start <= t < end):
+                continue
+            if t >= now:
+                remaining.append((t, slot, r))
+            elif (d := doc(day, slot)) is not None and "tries" not in d:
+                guessed.append((t, slot, r))   # tries 칸이 생기기 전 실행: 그 차례 상한을 다 쓴 것으로 본다
+    rest = sum(STORY_BUDGETS[(s, r)] for _, s, r in remaining)
+    guess = sum(STORY_BUDGETS[(s, r)] for _, s, r in guessed)
+    caps = {n: max(0, min(RETRY_MAX, HYDROGEN_DAY - used[n] - guess - rest - RETRY_RESERVE)) for n in names}
+    if weekly.ON and start.weekday() in (4, 5):
+        caps = {n: 0 for n in names}   # 주간 시황을 켜면 금 17시 ~ 일 17시 하루는 주간 편이 몫을 거의 다 쓴다 (58절 Q47)
+        log("다시 쓰기 몫: 주말 하루(주간 시황) → 0")
+    log(f"다시 쓰기 몫 (Hydrogen 하루 {start:%m-%d %H:%M} ~): "
+        + " · ".join(f"{n} {HYDROGEN_DAY} − 쓴 것 {used[n]}" for n in names)
+        + (f" − 옛 실행 어림 {guess} ({', '.join(f'{t:%m-%d %H:%M}' for t, _, _ in guessed)})" if guessed else "")
+        + f" − 남은 정시 실행 {rest} ({', '.join(f'{t:%H:%M} {STORY_BUDGETS[(s, r)]}' for t, s, r in remaining) or '없음'})"
+        + f" − 예비 {RETRY_RESERVE} → " + " · ".join(f"{n} {c}" for n, c in caps.items()) + f" (최대 {RETRY_MAX})")
+    return caps, docs
+
+
+def retry_targets(now, docs):
+    """다시 쓸 편 [(day, slot)], 오래된 것부터: '호출 실패' skip · 평일 편 · 그 편 마감(08:30 · 20:40) 뒤 · 기한 전."""
+    found = []
+    for dd in (2, 1, 0):
+        day = (now - timedelta(days=dd)).strftime("%Y-%m-%d")
+        for slot in ("am", "pm"):
+            key = f"{day}-{slot}"
+            d = docs[key] if key in docs else existing(key)
+            if not d or d.get("status") != "skip" or not str(d.get("reason") or "").startswith("호출 실패") or d.get("kind"):
+                continue
+            until = retry_until(day, slot)
+            if window(day, slot)[1] < now < until:
+                found.append((day, slot))
+    return found
+
+
+def retry_once(status, log=print, out=print, stop=None, dry=False, target=None, model=None):
+    """61절: '호출 실패'로 빠진 편 하나를 남은 몫 안에서 한 번 다시 쓴다 (round 2, 저장 뒤 블로그 부르기).
+    target: (day, slot) — dry 시험에서 정한 편을 다시 써 본다 (지금 상태와 상관없이)."""
+    global RETRY_CAPS, NO_WAIT
+    now = datetime.now(config.KST)
+    if stop is not None and now + timedelta(minutes=RETRY_NEED_MIN) > stop:
+        log(f"다시 쓰기: {stop:%H:%M}까지 끝낼 시간이 없음 → 안 함")
+        return None
+    caps, docs = retry_caps(now, log)
+    if target:
+        day, slot = target
+    else:
+        targets = retry_targets(now, docs)
+        if not targets:
+            log("다시 쓰기: 다시 쓸 편 없음")
+            return None
+        log("다시 쓰기 대상: " + " · ".join(f"{d}-{s}" for d, s in targets) + " → 오래된 편부터 한 편")
+        day, slot = targets[0]
+    caps = {n: (c if c >= RETRY_MIN else 0) for n, c in caps.items()}
+    if not any(caps.values()):
+        if not dry:
+            log(f"다시 쓰기: 몫이 {RETRY_MIN}번 넘게 남은 키가 없음 → 다음 기회로")
+            return None
+        caps = {n: RETRY_MIN for n in caps}
+        log(f"다시 쓰기 (dry): 몫이 모자라지만 시험이라 키마다 {RETRY_MIN}번으로 해 봄")
+    log(f"다시 쓰기: {day}-{slot} (키마다 상한 {caps}, 한 번만 시도 · 3.6 Flash 안 씀)")
+    RETRY_CAPS, NO_WAIT = caps, True
+    try:
+        return run(day, slot, status, force=True, dry=dry, log=log, out=out, model=model, rnd=2, retry=True)
+    finally:
+        RETRY_CAPS, NO_WAIT = None, False
+
+
+def run(day, slot, status, force=False, dry=False, log=print, out=print, model=None, rnd=None, week=False, retry=False):
     """한 편 쓰기. dry면 저장하지 않고 글을 out으로 (시험 결과). force · dry면 마감 · 쓰는 시각을 보지 않는다.
     rnd: 1차 (아침 07:40 · 저녁 16:55 마감) · 2차 (아침 08:30 · 저녁 20:40 마감). 비우면 지금 시각으로 정한다.
-    week: 월요일 아침 편을 주간 미리 보기로 쓴다 (57 · 58절). 주간 시황을 켜면(COMMENTARY_WEEKLY) 늘 그렇다"""
+    week: 월요일 아침 편을 주간 미리 보기로 쓴다 (57 · 58절). 주간 시황을 켜면(COMMENTARY_WEEKLY) 늘 그렇다
+    retry: 61절 다시 쓰기 (force · round 2로 부름). tries 칸의 run을 '다시 쓰기'로 적는다"""
+    global RUN_KEYS
     import weekly
+    RUN_KEYS, t0, r0 = [], datetime.now(config.KST), dict(llm.responses)
     if weekly.ON and weekly.owned(day, slot):
         # 58절 Q50: 토 pm · 일 am · 일 pm은 주간 편 자리. 평일용 실행(16:40 · 20:30 · 일요일 아침)은 읽지도 쓰지도 않는다
         log(f"시황 해설 {day}-{slot}: 주간 편 자리 ({weekly.kind_of(day, slot)[0]}) → 평일 실행은 쓰지 않고 끝")
@@ -2100,6 +2308,9 @@ def run(day, slot, status, force=False, dry=False, log=print, out=print, model=N
                 log("이미 있음 → 끝 (다시 쓰려면 --force)")
                 return None
             log(f"이미 있는 글이 이번 차례 전에 써짐 ({made.astimezone(config.KST):%m-%d %H:%M}, rev {old.get('rev')}) → 다시 씀")
+    label = "다시 쓰기" if retry else "손" if force else f"{rnd}차"
+    # 61절 Q56: 옛 tries 줄을 이어 쓰려고 이미 있는 문서를 읽는다 (force면 old는 비워 둔 채 — 덮어쓰기 규칙은 그대로)
+    prev = old if old is not None else (None if dry else existing(key))
     doc = {"date": day, "slot": slot, "format": "story", "reason": "", "title": "", "summary": "", "overview": "",
            "indexLine": "", "market": "", "drivers": [], "sectors": [], "pointsTitle": points_title(day, slot),
            "points": [], "takeaway": "", "oneLine": "", "banner": {}, "tickers": [], "sources": [], "briefing": None,
@@ -2130,6 +2341,7 @@ def run(day, slot, status, force=False, dry=False, log=print, out=print, model=N
                 log("1차 뒤 새 영상 · 새 묶음 없음 → 1차 글 그대로, round 2로 저장")
                 same = {k: v for k, v in old.items() if k not in ("rev", "createdAt")}
                 same["round"] = 2
+                _with_try(same, old, _try_entry(t0, label, r0, "ready"))
                 save(key, same, log)
                 _dispatch(day, slot, log)
                 return same
@@ -2148,9 +2360,18 @@ def run(day, slot, status, force=False, dry=False, log=print, out=print, model=N
         log(f"건너뜀: {e.args[0]}")
         if old and old.get("status") == "ready" and not dry:   # 2차가 안 되면 1차 글을 skip으로 덮지 않는다
             log("이미 있는 ready 글을 그대로 둠")
+            # 61절: 글은 그대로(rev 안 올림), 이 실행의 요청 수만 tries에 남긴다 (다시 쓰기 한도 셈)
+            _note_try(key, old, _try_entry(t0, label, r0, "그대로 둠"), log)
             return None
         doc.update(status="skip", reason=e.args[0], title="", summary="", overview="", market="", drivers=[],
                    sectors=[], points=[], takeaway="", oneLine="", banner={}, tickers=[], sources=[])
+    entry = _try_entry(t0, label, r0, doc["status"])
+    if doc["status"] == "skip" and doc["reason"] == "호출 실패":
+        doc["reason"] = _fail_reason(entry)
+        if not doc.get("kind"):
+            doc["retryUntil"] = retry_until(day, slot).isoformat(timespec="seconds")
+    _with_try(doc, prev, entry)
+    log(f"이번 실행: 요청 {entry['calls']} · 503 {entry['n503']} · 429 {entry['n429']} · 이 편 503 합 {doc['busy']}")
     if dry:
         if doc["status"] != "skip":
             md = weekly.markdown(doc) if doc.get("kind") else story_markdown(doc)
@@ -2182,6 +2403,9 @@ def main():
     ap.add_argument("--model", help=f"쓸 모델 (기본 {STORY_MODEL}, NVIDIA는 nvidia:z-ai/glm-5.3)")
     ap.add_argument("--round", type=int, choices=[1, 2], help="1차 (아침 07:40 · 저녁 16:55 마감) · 2차 (아침 08:30 · 저녁 20:40 마감). 기본: 아침 07:50 · 저녁 18시 전이면 1차")
     ap.add_argument("--recheck", action="store_true", help="지난 시험 글을 모델 없이 묶음 칸 대조만 다시 (12-01)")
+    ap.add_argument("--retry", action="store_true",
+                    help="61절: '호출 실패'로 빠진 편을 남은 몫 안에서 다시 쓰기 (COMMENTARY_RETRY 켜야 저장). "
+                         "--date · --slot · --dry를 주면 그 편으로 시험")
     a = ap.parse_args()
     now = datetime.now(config.KST)
     slot = a.slot if a.slot != "auto" else ("am" if now.hour < 12 else "pm")
@@ -2203,9 +2427,36 @@ def main():
     # 저장소가 공개라 글 · 걸린 문장은 실행 로그에 찍지 않는다. 시험 결과(trials, 웹 설정 > 시험 결과)에 담는다 (11-18).
     # 집 PC에서는 전처럼 화면에도 찍힌다
     kind = "시험 (dry)" if dry else "쓰는 과정"
+    if a.retry:   # 61절: 09:20 · 12:20 실행, 또는 dry 시험 (--date · --slot)
+        target = None
+        if a.date:
+            if a.slot == "auto":
+                sys.exit("--retry --date에는 --slot am · pm을 같이 준다")
+            target = (day, slot)
+        if not dry and not retry_on():
+            print("다시 쓰기 꺼져 있음 (COMMENTARY_RETRY) → 끝")
+            return
+        stop = None if dry else retry_stop(now)
+        if not dry and stop is None:
+            print(f"다시 쓰기 할 때가 아님 ({now:%H:%M}) → 끝")
+            return
+        rep = private.Report("commentary", f"시황 해설 다시 쓰기{f' {day}-{slot}' if target else ''} {kind}")
+        try:
+            retry_once(status, log=rep.log, out=rep.line, stop=stop, dry=dry, target=target, model=a.model)
+        finally:
+            rep.save()
+        return
     rep = private.Report("commentary", f"시황 해설 {day}-{slot} {kind}")
     try:
-        run(day, slot, status, force=a.force, dry=dry, log=rep.log, out=rep.line, model=a.model, rnd=a.round)
+        doc = run(day, slot, status, force=a.force, dry=dry, log=rep.log, out=rep.line, model=a.model, rnd=a.round)
+        # 61절: 정시 실행은 자기 편을 쓴 뒤에 빠진 편을 다시 쓴다. 자기 편도 혼잡으로 빠졌으면 하지 않는다
+        if retry_on() and not (a.force or dry or a.date or a.model or a.round) and doc is not None \
+                and not (doc.get("status") == "skip" and str(doc.get("reason") or "").startswith("호출 실패")):
+            later = datetime.now(config.KST)
+            stop = retry_stop(later)
+            if stop is not None:
+                rep.log("— 이어서 빠진 편 다시 쓰기 (61절) —")
+                retry_once(status, log=rep.log, out=rep.line, stop=stop)
     finally:
         rep.save()
 

@@ -31,9 +31,13 @@ const SLOTS = [
 // 멈출 때는 빈 표로 두고 commentary.yml schedule도 같이 지운다
 // 11-20 (요청 문서 31 · 32절): 저녁 편 1차 16:40 (16:55까지 저장, 블로그 17:00 발행) · 2차 20:30 (rev 올림, 블로그 21:00)
 // 11-25 (요청 문서 43 · 44절): 아침 편 1차 07:10 (07:40까지 저장) · 2차 08:10 (rev 올림, 블로그 08:40). 2차가 안 되면 1차 글이 나간다
+// 12-04 (요청 문서 61절): 09:20 · 12:20 = 503으로 빠진 편 다시 쓰기 실행 (retry). 할 일이 없거나
+//   COMMENTARY_RETRY 변수가 꺼져 있으면 1분 안에 끝난다
 const COMMENTARY = [
   { at: 7 * 60 + 10, slot: "am" },
   { at: 8 * 60 + 10, slot: "am" },
+  { at: 9 * 60 + 20, slot: "retry" },
+  { at: 12 * 60 + 20, slot: "retry" },
   { at: 16 * 60 + 40, slot: "pm" },
   { at: 20 * 60 + 30, slot: "pm" },
 ];
@@ -105,7 +109,8 @@ export default {
     if (slot) {
       // 실패해도 같은 분의 수집 실행은 건다 (오류는 로그에만)
       try {
-        await dispatch(env.GITHUB_TOKEN, "commentary.yml", { scheduled: "true", slot });
+        const inputs = slot === "retry" ? { scheduled: "true", retry: "true" } : { scheduled: "true", slot };
+        await dispatch(env.GITHUB_TOKEN, "commentary.yml", inputs);
         console.log(`dispatched commentary.yml (${slot}) at KST ${at}`);
       } catch (e) {
         console.error(String(e));

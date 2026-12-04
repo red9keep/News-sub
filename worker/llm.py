@@ -165,6 +165,7 @@ class _Switch(Exception):
 
 
 requests_made = 0   # 이 프로세스에서 보낸 요청 수 (재시도 포함). 시황 해설이 편당 호출 상한을 셀 때 쓴다
+responses = {}      # 실패 응답 코드 → 받은 수 (429 · 503 등). 시황 해설 61절 Q56: 503(혼잡) · 429(한도) 나누기
 
 
 def generate_json(prompt, log=print, what="", attempts=None, wait_429=True):
@@ -209,6 +210,7 @@ def _generate_with(call, prompt, log, what, has_next, attempts=None, wait_429=Tr
             return _extract_json(call(prompt))
         except _Retry as e:
             last = e
+            responses[e.code] = responses.get(e.code, 0) + 1
             if has_next and (e.code in (404, 429) or (e.code in (500, 502, 503, 504) and attempt >= 2)):
                 raise _Switch(reasons.explain(e)) from e
             if e.code == 429 and not wait_429:
