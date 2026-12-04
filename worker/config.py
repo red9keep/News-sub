@@ -22,7 +22,7 @@ YOUTUBE_API_KEY = os.environ.get("YOUTUBE_API_KEY", "")
 # 요약 · 주제 걸러내기에 쓰는 텍스트 모델 제공자: gemini(기본) 또는 nvidia (worker/llm.py)
 LLM_PROVIDER = (os.environ.get("LLM_PROVIDER") or "gemini").lower()
 NVIDIA_API_KEY = os.environ.get("NVIDIA_API_KEY", "")
-NVIDIA_MODEL = os.environ.get("NVIDIA_MODEL") or "z-ai/glm-5.3"
+NVIDIA_MODEL = os.environ.get("NVIDIA_MODEL") or "z-ai/glm-5.3-flash"   # 12-04: glm-5.3은 NVIDIA 목록에서 없어짐 (trial llm-models)
 
 # 일반 설정 (GitHub Variables, 비어 있으면 기본값)
 STORAGE_BUCKET = os.environ.get("STORAGE_BUCKET") or "ytb-v1-b96d5.firebasestorage.app"

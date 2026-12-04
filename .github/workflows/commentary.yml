@@ -39,7 +39,7 @@ on:
         type: boolean
         default: false
       model:
-        description: "쓸 모델 (비우면 gemini-4-hydrogen · 막히면 3.6 Flash, NVIDIA는 nvidia:z-ai/glm-5.3)"
+        description: "쓸 모델 (비우면 gemini-4-hydrogen · 막히면 3.6 Flash, NVIDIA는 nvidia:z-ai/glm-5.3-flash · nvidia:moonshotai/kimi-k3.1-pro)"
         type: string
         default: ""
       round:
