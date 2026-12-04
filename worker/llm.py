@@ -128,6 +128,8 @@ def _call_nvidia(prompt, log=print):
                            headers={"Authorization": f"Bearer {config.NVIDIA_API_KEY}",
                                     "Accept": "text/event-stream"}) as r:
             if r.status_code != 200:
+                # 원문을 로그에 남긴다 (12-04: DeepSeek 시험이 '원인 미확인'으로만 나와 원인을 못 봄). 키는 안 든다
+                log(f"NVIDIA 오류 {r.status_code} ({config.NVIDIA_MODEL}): {r.text[:300]}")
                 raise _Retry(r.status_code, f"NVIDIA 오류 {r.status_code}: {r.text[:200]}")
             for line in r.iter_lines():
                 if time.monotonic() - started > NVIDIA_DEADLINE:
