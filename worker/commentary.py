@@ -2000,7 +2000,9 @@ def story_write(ctx, prompt, model=None, log=print, deadline=None, budget=STORY_
                 config.GEMINI_API_KEY = main_key
                 raise Skip("틀 어긋남") from e
     config.GEMINI_API_KEY = main_key
-    log("요청 수: " + " · ".join(f"{k['name']} {k['used']}번" for k in keys) + f" (키마다 상한 {budget})"
+    log("요청 수: " + " · ".join(f"{k['name']} {k['used']}번" for k in keys)
+        + (" (상한 " + " · ".join("%s %d" % (k["name"], min(budget, k["cap"])) for k in keys) + ", 61절 다시 쓰기)"
+           if any("cap" in k for k in keys) else f" (키마다 상한 {budget})")
         + (f" · {fb} " + " · ".join(f"{k['name']} {k['fb']}번" for k in keys) + f" (상한 {STORY_FALLBACK_BUDGET})"
            if any(k["fb"] for k in keys) else ""))
     return out, raw, keys, cur   # cur: 글을 쓴 모델 (예비 모델로 썼으면 model 칸에 그 모델)
