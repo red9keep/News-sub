@@ -172,9 +172,9 @@ drivers: 아래 '변수 후보'에서 고르고 가장 가까운 후보 번호�
 - ==말== = 원인 · 변수 · 해석 · 갈림길. 문단마다 1~2곳.
 - 감싸는 것은 5~25자 안팎의 짧은 말 덩어리. 문장 전체 · 사람 이름만 · 숫자 하나만은 감싸지 않는다. 표시 안에 다른 표시를 넣지 않고, 마침표는 표시 밖에 둔다.
 banner (글 맨 위 그림에 얹는 짧은 글자. title을 짧게 줄인 말이고 새 주장을 넣지 않는다):
-- titles: 제목 후보 2~3개, 좋은 것부터. 후보마다 [첫 줄, 둘째 줄], 띄어쓰기를 빼고 줄마다 한글 10자 이내.
+- titles: 제목 후보 2~3개, 좋은 것부터. 후보마다 [첫 줄, 2번째 줄], 띄어쓰기를 빼고 줄마다 한글 10자 이내.
 - keys: 시장 요약 2~3개, 띄어쓰기를 빼고 다 합쳐 한글 20자 이내, '무엇 + 방향 낱말' 꼴.
-- 숫자 · % · 금액 · 줄표(—)를 넣지 않는다.
+- 숫자 · % · 금액('사흘 연속' · '세 번째' 같은 세는 말도) · 줄표(—)를 넣지 않는다.
 
 {rules}
 
@@ -204,7 +204,7 @@ REVIEW_SCHEMA = """{{
   ],
   "takeaway": "한 주 업종 · 종목 흐름의 뜻 한 문장 ('-습니다'체). 숫자 없이, 혼자 읽히게 ('이는 · 이처럼 · 결국'으로 시작하지 않는다). 강조 표시는 넣지 않는다",
   "sectors": [{{"name": "업종 이름 (주간 데이터 week.sectors에 적힌 그대로)", "check": "다음 주에 볼 것 한 구절 (20자 안)"}}],{tail}
-  "banner": {{"titles": [["첫 줄", "둘째 줄"], ["첫 줄", "둘째 줄"]], "keys": ["무엇 + 방향 낱말", "…"]}},
+  "banner": {{"titles": [["첫 줄", "2번째 줄"], ["첫 줄", "2번째 줄"]], "keys": ["무엇 + 방향 낱말", "…"]}},
   "tickers": ["본문에 이름이 나온 종목의 티커 (재료에 적힌 그대로)"],
   "sources": [근거로 쓴 방송 영상 번호 (숫자, 없으면 빈 배열)]
 }}"""
@@ -222,7 +222,7 @@ PREVIEW_SCHEMA = """{{
       "heading": "{when_word} 볼 것 (15자 안)",
       "body": "한 문단 3문장 (많아도 4): ① 무슨 일정이 언제 (요일 · 한국 시각, 일정 표에 적힌 대로) ② 왜 중요한가, 지난주 흐름과 이어서 ③ 엇갈리는 시각 또는 확인할 것. 강조 표시를 넣는다"}}
   ],
-  "banner": {{"titles": [["첫 줄", "둘째 줄"], ["첫 줄", "둘째 줄"]], "keys": ["무엇 + 방향 낱말", "…"]}},
+  "banner": {{"titles": [["첫 줄", "2번째 줄"], ["첫 줄", "2번째 줄"]], "keys": ["무엇 + 방향 낱말", "…"]}},
   "tickers": ["본문에 이름이 나온 종목의 티커 (재료에 적힌 그대로)"],
   "sources": [근거로 쓴 방송 영상 번호 (숫자, 없으면 빈 배열)]
 }}"""
@@ -385,7 +385,7 @@ def compose(day, slot, items, briefing, model=None, log=print, deadline=None, bu
         schema = REVIEW_SCHEMA.format(tail=TAIL_SCHEMA.format() if tail else "")
         drivers_rule = ("돌아보기: 날짜순으로 하루씩 늘어놓지 않는다. 한 주를 움직인 변수 2~3개로 다시 묶는다. "
                         "sectors는 3~5개, week.sectors에 있는 업종만 (등락 숫자는 블로그가 붙이니 쓰지 않는다). "
-                        "다음 주 이야기는 overview 셋째 문장에만 짧게 (미리 보기 편이 따로 있다).")
+                        "다음 주 이야기는 overview 3번째 문장에만 짧게 (미리 보기 편이 따로 있다).")
         if market == "KR":
             drivers_rule += " 외국인 주간 순매수 · 원/달러 주간 변화를 overview나 drivers 한 문장에 넣는다."
         extra = ""
@@ -445,7 +445,10 @@ def tail_out(raw, ctx, log=print):
     if len(keep) < 2:
         log(f"  tail: 남은 문장 {len(keep)}개 → tail 없음")
         return None
-    return {"heading": heading, "body": c.unsign(c.marks_clean(" ".join(keep), heading, log))}
+    nums = []   # 숫자 표기 (12-05 블로그 요청). 문장 검사가 끝난 뒤에 바꾼다
+    out = {"heading": c.num_fix(heading, nums), "body": c.num_fix(c.unsign(c.marks_clean(" ".join(keep), heading, log)), nums)}
+    c.num_log(nums, log)
+    return out
 
 
 # ---------- 한 편 (주말 편) ----------

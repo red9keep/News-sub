@@ -17,6 +17,7 @@ import re
 import config
 import hedge_check
 import llm
+import number_style
 import private
 
 CATEGORIES = {
@@ -122,9 +123,10 @@ JSON 객체 하나로만 답합니다:
   · 비상장사 실적처럼 공식 발표 · 공시 출처가 없는 수치(발언자가 말한 추산)는 줄 끝에 "(발언자 추정)"을 붙인다.
     예) "사토리펀드 대표 발언 : 앤트로픽 분기 매출 증가율 2분기 약 145%, 3분기 약 45% (발언자 추정)"
   · 70자를 넘으면 숫자를 줄이고 "약" · "예상" · "(발언자 추정)" 같은 말투 표시는 남긴다.
-  · 자막에 없는 내용은 쓰지 않는다. 짧게 다룬 이슈면 1~3줄로 줄인다. 억지로 다섯 줄을 채우지 않는다.
+  · 자막에 없는 내용은 쓰지 않는다. 짧게 다룬 이슈면 1~3줄로 줄인다. 억지로 5줄을 채우지 않는다.
   · note(한 문장)는 그대로 둔다. lines의 첫 줄이 note를 되풀이하지 않게.
   · 종목 이름은 한글(엔비디아 · 테슬라), 금액은 "13억 달러" · "2.04%" 식.
+""" + "  · " + number_style.RULE_KO[2:] + " title_ko · summary · note도 같다.\n" + """\
 - 분류 경계: 관세 부과 · 무역 협상 · 무역 적자는 TARIFF_TRADE, 수출 통제(반도체 수출 제한 등)는 REGULATION. 대만 · 안보 · 외교는 GEOPOLITICS.
   "미중" "일본" 같은 나라는 분류가 아니라 country에 적는다. 금리는 어느 나라 중앙은행이든 RATES_FED + country.
   환율과 해외 증시 급변(일본 · 유럽 · 신흥국 증시)은 FX_GLOBAL + country.
@@ -550,7 +552,27 @@ def summarize(title, channel, text, log=print):
     except llm.LLMError as e:
         raise SummarizeError(str(e)) from e
     check_lines(data, body, log=log)
+    fix_numbers(data, log)
     return data
+
+
+def fix_numbers(data, log=print):
+    """숫자 표기 바로잡기 ('세 번' → '3번', 12-05 블로그 요청). 자막 숫자 대조(check_lines)가 끝난 뒤에 불러야
+    새로 생긴 '3번' 같은 숫자로 줄이 빠지지 않는다. data를 바로 고친다."""
+    done = []
+
+    def f(t):
+        t, d = number_style.fix(t)
+        done.extend(d)
+        return t
+    data["titleKo"], data["summary"] = f(data["titleKo"]), f(data["summary"])
+    for it in data["issues"]:
+        it["note"] = f(it["note"])
+        it["lines"] = [f(x) for x in it["lines"]]
+    for p in data["picks"]:
+        p["reason"] = f(p["reason"])
+    if done:   # 바꾼 말은 본문 토막이라 둘째 인자 (공개 로그에는 개수만)
+        log(f"숫자 표기 바로잡음 {len(done)}곳:", " · ".join(done))
 
 
 TITLE_PROMPT = """아래 유튜브 경제 · 금융 영상 제목들을 한국어로 번역합니다.
@@ -572,7 +594,7 @@ def translate_titles(titles, log=print):
         raise SummarizeError("Gemini 답이 정해진 틀(JSON 객체)이 아님")
     out = {}
     for n, vid in enumerate(ids, 1):
-        ko = " ".join(str(raw.get(str(n)) or "").split())[:200]
+        ko = number_style.fix(" ".join(str(raw.get(str(n)) or "").split())[:200])[0]
         if ko:
             out[vid] = ko
     return out

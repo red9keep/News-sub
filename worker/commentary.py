@@ -26,6 +26,7 @@ import requests
 import config
 import hedge_check
 import llm
+import number_style
 import private
 
 BRIEFING_URL = "https://raw.githubusercontent.com/red6keep-droid/alphascope/gh-pages/briefing/{key}.json"
@@ -939,6 +940,8 @@ STORY_RULES = """글쓰기 규칙:
    '투자 심리 · 내리는 힘 · 돈이 옮겨 간다 · 이익을 챙기려는 매도 · 이끌었습니다'처럼 풀어 쓴다.
    분류 코드 · scope · stance · bullish 같은 내부 말은 쓰지 않는다. 종목 이름은 한글, 숫자는 '2.04%' 식.
    등락은 부호(+ · − · -)를 붙이지 않고 방향 말로 쓴다 ('1.82% 하락', '0.40% 상승'). 블로그 데이터의 음수 등락도 이렇게 바꿔 쓴다.
+""" + "   " + number_style.RULE_KO[2:] + """
+   장이 며칠 이어졌는지는 거래일로 쓴다 ('3거래일 연속', '3거래일째', '4거래일 만에').
 8. 문장은 모두 '-습니다'체로 끝낸다 ('마감했습니다', '이끌었습니다', '변수입니다'). '-다'체('마감했다')는 쓰지 않는다.
    제목 · 소제목 · 관전 포인트 · 표는 명사로 끝나는 구절이다. 설명이나 머리말 없이 JSON만 출력한다."""
 
@@ -964,12 +967,12 @@ JSON 객체 하나로만 답합니다:
   "drivers": [
     {{"cand": 변수 후보 번호 (숫자),
       "heading": "변수 이름 (15자 안. 예: '실적 발표를 앞둔 경계')",
-      "body": "한 문단 3문장 (많아도 4): ① 무슨 일 (핵심 숫자 하나) ② 그것이 시장에 왜 중요했나, 앞 문장 · 앞 변수와 이어서 ('그러자' · '여기에' · '다만') ③ 엇갈리는 시각 또는 남은 것. 인용은 가장 맞서는 한 쌍까지 (말한 사람을 붙여서). 둘째 변수의 첫 문장은 첫째 변수와의 관계로 시작한다 (예: '반도체가 지수를 끌어올린 날, 오름폭을 넓힌 것은 …'). 강조 표시를 넣는다 (아래 강조 규칙)"}}
+      "body": "한 문단 3문장 (많아도 4): ① 무슨 일 (핵심 숫자 하나) ② 그것이 시장에 왜 중요했나, 앞 문장 · 앞 변수와 이어서 ('그러자' · '여기에' · '다만') ③ 엇갈리는 시각 또는 남은 것. 인용은 가장 맞서는 한 쌍까지 (말한 사람을 붙여서). 2번째 변수의 첫 문장은 1번째 변수와의 관계로 시작한다 (예: '반도체가 지수를 끌어올린 날, 오름폭을 넓힌 것은 …'). 강조 표시를 넣는다 (아래 강조 규칙)"}}
   ],
   "takeaway": "그날 업종 · 종목 흐름의 뜻 한 문장 ('-습니다'체). 숫자 없이, 앞 글 없이도 혼자 읽히게: '이는 · 이 같은 · 이처럼 · 이러한 · 결국'으로 시작하지 않고, '…음을 보여줍니다' 대신 그 일 자체를 쓴다 (예: '기술주와 일부 대형주에만 매수세가 몰렸고, 헬스케어와 소재로는 번지지 않았습니다.'). 강조 표시는 넣지 않는다",
   "sectors": [{{"name": "업종 이름 (블로그 데이터 close.sectors에 적힌 그대로)", "check": "다음 장에서 볼 것 한 구절 (20자 안)"}}],
   "checks": ["다음 장에서 확인할 것 1~2줄. 아래 후보와 일정 표에서 고른다. 각 줄은 '무엇 — 왜 보는지'를 명사로 끝나는 한 구절로 (예: '엔비디아 실적 — 데이터센터 매출이 예상을 넘는지'). 40자 안"],
-  "banner": {{"titles": [["첫 줄", "둘째 줄"], ["첫 줄", "둘째 줄"]], "keys": ["무엇 + 방향 낱말", "…"]}},
+  "banner": {{"titles": [["첫 줄", "2번째 줄"], ["첫 줄", "2번째 줄"]], "keys": ["무엇 + 방향 낱말", "…"]}},
   "tickers": ["본문에 이름이 나온 종목의 티커 (재료에 적힌 그대로)"],
   "sources": [근거로 쓴 영상 번호 (숫자)]
 }}
@@ -983,15 +986,15 @@ drivers: 변수는 아래 '변수 후보'에서만 고르고 후보 번호를 ca
 - 나머지(잇는 말 · 배경 · 날짜 · 말한 사람 · 소속 · 출처)는 표시하지 않는다.
 - 감싸는 것은 5~25자 안팎의 짧은 말 덩어리. 문장 전체 · 사람 이름만 · 소속 괄호 · 숫자 하나만 · 꾸밈말은 감싸지 않는다.
 - 표시 안에 다른 표시를 넣지 않는다. 마침표는 표시 밖에 둔다.
-- 예: 나흘 연속 내리며 5,000선을 내줬던 코스피가 **엔비디아 호실적에 힘입어 하루 만에 5,000선을 되찾았습니다**. ==AI 수요가 꺾이지 않았다는 확인==이 삼성전자와 SK하이닉스로 매수세를 불러왔고, ==한중 FTA 후속 협상 타결== 소식이 오름폭을 키웠습니다.
+- 예: 4거래일 연속 내리며 5,000선을 내줬던 코스피가 **엔비디아 호실적에 힘입어 하루 만에 5,000선을 되찾았습니다**. ==AI 수요가 꺾이지 않았다는 확인==이 삼성전자와 SK하이닉스로 매수세를 불러왔고, ==한중 FTA 후속 협상 타결== 소식이 오름폭을 키웠습니다.
 sectors: {sectors_rule}
 checks: {checks_rule}
 banner (글 맨 위 그림에 얹는 짧은 글자. 그날 주제(title)를 짧게 줄인 말이고 새 주장을 넣지 않는다):
-- titles: 제목 후보 2~3개, 좋은 것부터. 후보마다 [첫 줄, 둘째 줄]. 첫 줄 = 무슨 일, 둘째 줄 = 그래서 지금.
+- titles: 제목 후보 2~3개, 좋은 것부터. 후보마다 [첫 줄, 2번째 줄]. 첫 줄 = 무슨 일, 2번째 줄 = 그래서 지금.
   띄어쓰기를 빼고 줄마다 한글 10자 이내 (예: ["기술주 내림 뒤", "엔비디아 실적 기다림"], ["기술주 급락", "실적 대기"]).
 - keys: 시장 요약 2~3개, 띄어쓰기를 빼고 다 합쳐 한글 20자 이내. '무엇 + 방향 낱말' 꼴로, 방향 낱말
   (강세 · 약세 · 오름 · 내림 · 상승 · 하락 · 반등 · 관망 · 급락 · 급등 · 보합)을 끝에 둔다 (예: "미국 기술 업종 약세").
-- 숫자 · % · 금액을 넣지 않는다. 줄표(—)를 쓰지 않는다. 비위 · 사고 낱말과 권하는 말은 제목과 같이 쓰지 않는다.
+- 숫자 · % · 금액을 넣지 않는다 ('사흘 연속' · '세 번째' 같은 세는 말도). 줄표(—)를 쓰지 않는다. 비위 · 사고 낱말과 권하는 말은 제목과 같이 쓰지 않는다.
 
 {rules}
 
@@ -1298,7 +1301,11 @@ def banner_out(raw, log=print):
     길이를 넘은 후보는 버리지 않고 뒤로 (블로그가 줄여 그린다). 다 버려지면 빈 칸 → 블로그는 글 제목으로 그린다."""
     def bad(t):
         m = BANNER_BAD.search(t) or STORY_FORBIDDEN.search(t) or ALLEGATION.search(t) or ADVICE_END.search(t)
-        return m.group() if m else None
+        if m:
+            return m.group()
+        # 12-05: '사흘 연속' 같은 세는 말도 숫자다. 배너는 숫자를 넣지 않으므로 바로잡지 않고 후보를 버린다 (확인 안 된 수가 그림에 남지 않게)
+        n = number_style.problems(t)
+        return n[0].split(" → ")[0] if n else None
     titles = []
     for c in (raw or {}).get("titles") or []:
         lines = [undash(plain(_clean(x))) for x in (c if isinstance(c, list) else [c])][:2]
@@ -1885,7 +1892,7 @@ def story_compose(day, slot, items, briefing, model=None, log=print, deadline=No
     if done:   # 11-18 시험: 장 마감 뒤 나온 엔비디아 실적이 글 끝에 묻힘
         names = " · ".join(done)
         drivers_rule += (f" 일정 표에서 '이미 발표됨'인 {names}은 지수 마감 뒤에 나와 지수 흐름에는 반영되지 않았지만 다음 장의 큰 재료다."
-                         " 재료에 그 결과가 있으면 overview 첫 문장이나 둘째 문장에서 결과(재료에 적힌 숫자 · 표현만)와 시간 외 주가 반응(재료에 있을 때만)을 쓰고,"
+                         " 재료에 그 결과가 있으면 overview 첫 문장이나 2번째 문장에서 결과(재료에 적힌 숫자 · 표현만)와 시간 외 주가 반응(재료에 있을 때만)을 쓰고,"
                          " 그 회사와 이어지는 변수 문단도 그 결과로 시작한다. 재료에 결과가 없으면 '발표됐다'는 사실만 쓰고 결과를 짐작하지 않는다.")
         checks_rule += f" {names} 발표 뒤 첫 반응을 한 줄 넣는다 (예: '{done[0]} 뒤 반도체주 — 실적 결과가 주가로 이어지는지')."
     prompt = STORY_PROMPT.format(**common, label=ctx.label, points_title=points_title(day, slot), candidates=cands,
@@ -2021,16 +2028,20 @@ def story_doc(ctx, out, keys, m, log=print):
              *(x for d in out["drivers"] for x in (d["heading"], d["body"]))]
     reps = unify_names(texts, log)
 
-    def fix(t):   # 이름 한 표기 · 부호 없는 등락 ('−1.82%' → '1.82% 하락', 11-19 블로그)
+    def base(t):   # 이름 한 표기 · 부호 없는 등락 ('−1.82%' → '1.82% 하락', 11-19 블로그)
         for x, y in reps.items():
             t = t.replace(x, y)
         return unsign(t)
-    text = fix(" ".join(texts + out["first"]))
+    nums = []
+
+    def fix(t):   # + 숫자 표기 (12-05 블로그 요청: '세 번' → '3번'). 숫자 대조 검사가 모두 끝난 뒤라 새로 생긴 숫자로 걸리지 않는다
+        return num_fix(base(t), nums)
+    text = base(" ".join(texts + out["first"]))
     tickers = [t for t in dict.fromkeys(x.strip().upper() for x in out["tickers"])
                if t in ctx.tickers and mentioned(t, ctx.tickers[t], text)]
     sources = list(dict.fromkeys(items[n - 1]["id"] for n in out["sources"] if 1 <= n <= len(items)))
     banner = banner_out(out["banner"], log)
-    return {
+    doc = {
         "date": day, "slot": slot, "reason": "", "format": "story", "briefing": f"{day}-{slot}" if ctx.briefing else None,
         "center": {"category": ctx.center["category"], "label": ctx.center["label"],
                    "channels": ctx.center["channels"]} if ctx.center else None,
@@ -2043,7 +2054,7 @@ def story_doc(ctx, out, keys, m, log=print):
         "drivers": [{"heading": fix(d["heading"]), "body": fix(marks_clean(d["body"], d["heading"], log)),
                      "topic": ctx.driver_cands[d["cand"] - 1]["topic"] if 1 <= d["cand"] <= len(ctx.driver_cands) else ""}
                     for d in out["drivers"]],
-        "sectors": out["sectors"],
+        "sectors": [{**x, "check": num_fix(x["check"], nums)} for x in out["sectors"]],
         "pointsTitle": points_title(day, slot),
         "points": [fix(x) for x in out["first"] + out["checks"]],
         "takeaway": fix(out["takeaway"]),   # 28절 새 칸: 업종 · 종목 흐름의 뜻 한 문장, 혼자 읽히게
@@ -2052,6 +2063,32 @@ def story_doc(ctx, out, keys, m, log=print):
         "tickers": tickers, "sources": sources, "model": (m if m.startswith("nvidia:") else f"gemini:{m}") + (" (예비 키)" if keys[0]["name"] == "예비 키" else ""),
         "calls": {k["name"]: k["used"] + k["fb"] for k in keys},
     }
+    num_log(nums, log)
+    return doc
+
+
+# 장 날짜 수 ('사흘 연속' · '나흘째' · '이틀 만에')는 거래일이다. number_style.fix는 '3일'로 바꾸므로 그 앞에 먼저 바꾼다.
+# '이틀 뒤 FOMC'처럼 달력 날짜는 그대로 둔다 (fix가 '2일 뒤'로)
+TRADE_DAYS = re.compile(r"(?<![가-힣])(" + "|".join(number_style._DAYS) + r")(?=째| ?연속| 만에)")
+
+
+def num_fix(t, done):
+    """숫자 표기 바로잡기 (number_style.fix, 12-05 블로그 요청). 바꾼 것은 done에 모은다."""
+    if not isinstance(t, str):
+        return t
+
+    def trade(m):
+        r = f"{number_style._DAYS[m.group(1)]}거래일"
+        done.append(f"{m.group(1)} → {r}")
+        return r
+    t, d = number_style.fix(TRADE_DAYS.sub(trade, t))
+    done.extend(d)
+    return t
+
+
+def num_log(done, log=print):
+    if done:   # 바꾼 말은 본문 토막이라 둘째 인자 (공개 로그에는 개수만)
+        log(f"  숫자 표기 바로잡음 {len(done)}곳:", " · ".join(done))
 
 
 def story_markdown(doc):
