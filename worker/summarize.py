@@ -13,6 +13,7 @@ import glob
 import json
 import os
 import re
+from collections import Counter
 
 import config
 import hedge_check
@@ -46,6 +47,8 @@ STANCES = ("bullish", "bearish", "neutral")
 HORIZONS = ("days", "weeks", "months")
 SURPRISES = ("expected", "surprise", "unknown")
 SCOPES = ("market", "sector", "stock")
+# issues[].dirs[].dir: 대상별 방향 (12-05 블로그 요청 News-doc 요청-대상별-방향.md, 기사 수집기 39절과 같은 꼴). 중립은 적지 않는다
+DIR_MARK = {"+": "up", "-": "down", "~": "mixed"}
 ACTIONS = ("buy", "sell", "hold", "watch")   # 종목 의견: 매수 · 매도 · 보유 · 관심
 PICK_SOURCES = ("own", "report")             # 발언자 본인 의견 · 증권사 리포트 소개
 MARKETS = ("US", "KR", "JP", "CN", "HK", "TW", "EU", "ETC")
@@ -71,7 +74,8 @@ JSON 객체 하나로만 답합니다:
       "country": "이슈의 주된 국가 (ISO 2자리: US, CN, JP, KR, EU 등. 특정 국가가 아니면 비움)",
       "horizon": "days | weeks | months  (영향이 이어질 기간, 발언 기준)",
       "note": "이 이슈에 대한 영상의 주장 한 문장 (한국어)",
-      "lines": [{"kind": "fact | opinion", "org": "opinion이면 말한 사람의 회사 · 기관 (한국어 표기, 사람 이름 금지, 모르면 빈 문자열)", "title": "opinion이면 직함 · 역할 (팀장 · 애널리스트 · CEO · 진행자 등, 사람 이름 금지)", "name": "opinion을 말한 사람이 외국인이면 이름 (한국어 표기, 예: 일론 머스크). 한국인이면 반드시 빈 문자열", "text": "이 이슈에서 영상이 말한 내용 한 줄 (한국어, 출처 접두 없이, 아래 '요약 줄' 규칙 참고)"}]  (최대 5줄)
+      "lines": [{"kind": "fact | opinion", "org": "opinion이면 말한 사람의 회사 · 기관 (한국어 표기, 사람 이름 금지, 모르면 빈 문자열)", "title": "opinion이면 직함 · 역할 (팀장 · 애널리스트 · CEO · 진행자 등, 사람 이름 금지)", "name": "opinion을 말한 사람이 외국인이면 이름 (한국어 표기, 예: 일론 머스크). 한국인이면 반드시 빈 문자열", "text": "이 이슈에서 영상이 말한 내용 한 줄 (한국어, 출처 접두 없이, 아래 '요약 줄' 규칙 참고)"}]  (최대 5줄),
+      "d": "대상별 방향 짧은 꼴 '대상+,대상-,대상~' (아래 '대상별 방향' 규칙). 방향이 드러난 대상이 없으면 이 칸을 넣지 않는다"
     }
   ],
   "tickers": ["영상에서 언급된 모든 종목 · ETF 심볼 (미국 상장 기준, 예: NVDA, SMH, SPY)"],
@@ -136,6 +140,18 @@ JSON 객체 하나로만 답합니다:
   (OIL_ENERGY면 유가 · 금값, RATES_FED면 금리 · 채권 가격이 아니라 "금리 인하 = 주식에 bullish"처럼
   주식 시장 관점으로, CRYPTO면 코인 가격, FX_GLOBAL이면 해당 통화 · 시장). 시장 전체 영향은 적지 않는다.
   판단할 수 없으면 neutral.
+- 대상별 방향(d)은 stance와 따로 단다 (stance도 그대로 적는다). 판정 기준:
+  1. 판정 대상마다 따로 단다. 대상 = 그 이슈에서 말한 회사마다 하나. 회사가 없으면 이슈가 가리키는 업종 하나, 업종도 없으면 `시장` 하나.
+  2. up = 그 대상의 주가가 오를 이유가 영상에 드러남 / down = 내릴 이유가 드러남 / mixed = 같은 대상에 두 쪽 이유가 같이 드러남 / neutral = 이유가 드러나지 않음.
+  3. 이유 없이 주가 움직임만 말한 것(강세 · 급등 · 약세 · 보합 · 시가총액 몇 조 돌파)은 neutral. 수급(외국인 · 기관 순매수 · 순매도)은 이유로 본다.
+  4. 주가 쪽이 드러나지 않는 회사 소식(인사 · 조직 개편 · 수상 · 순위 발표)은 neutral.
+  5. 영상에 없는 연결을 만들지 않는다 — 영상이 말하지 않은 업종 · 회사로 방향을 넓히지 않는다.
+  6. 한 이슈에 회사가 여럿이고 쪽이 다르면 회사마다 다르게 단다.
+  답 꼴: neutral은 적지 않는다. up · down · mixed만 이슈의 "d" 한 칸에 '대상+,대상-,대상~'로 적는다.
+  대상 사이는 쉼표(,), 대상 이름 끝 한 글자가 방향(+ up · - down · ~ mixed). 대상 이름 안의 띄어쓰기는 그대로.
+  대상 표기: 종목은 tickers와 같은 표기(NVDA · 삼성전자(KR)), 종목이 없으면 업종 이름(한국어, 예: 반도체), 업종도 없으면 시장.
+  예) TSMC의 미국 추가 투자를 두고 삼성전자엔 부담 · SK하이닉스엔 기대라고 말함 → "d": "삼성전자(KR)-,SK하이닉스(KR)+"
+      반도체 업계 전반의 규제 걱정 → "d": "반도체-" / 이유 없이 주가가 크게 올랐다고만 함 → d 없음
 - 종목 심볼은 대문자. 미국에 상장되지 않은 회사(한국 · 일본 등 해외 상장, 또는 SpaceX · OpenAI 같은 비상장)는
   "회사명(KR)" "회사명(비상장)"처럼 적는다.
 - 자막에 없는 숫자나 종목을 만들지 않는다. 모르면 비운다.
@@ -334,6 +350,26 @@ def _normalize(raw, ko_channel=None):
                 kinds.append(kind)
         return out[:MAX_LINES], kinds[:MAX_LINES]
 
+    def dirs(it):
+        """짧은 꼴 d '대상+,대상-,대상~' → [{who, dir}]. 끝 글자가 + - ~ 가 아니거나 이름이 비면 그 대상을 뺀다.
+        모델이 긴 꼴 dirs [{who, dir}]로 답해도 받는다 (neutral은 뺌). 깨져 있으면 빈 배열 (요약은 그대로 저장)."""
+        pairs = []
+        if isinstance(it.get("d"), str):
+            for x in it["d"].split(","):
+                x = x.strip()
+                if len(x) > 1:
+                    pairs.append((x[:-1], DIR_MARK.get(x[-1])))
+        elif isinstance(it.get("dirs"), list):
+            pairs = [(str(x.get("who") or ""), str(x.get("dir") or "").strip().lower()) for x in it["dirs"] if isinstance(x, dict)]
+        out = {}
+        for who, d in pairs:
+            who = " ".join(who.split())[:40]
+            if re.fullmatch(r"[A-Za-z0-9.\-]+", who):   # 심볼은 tickers처럼 대문자
+                who = who.upper()
+            if who and d in DIR_MARK.values() and who not in out:
+                out[who] = d
+        return [{"who": w, "dir": d} for w, d in out.items()][:10]
+
     names = speaker_names(raw)
     issues = []
     for it in (raw.get("issues") or [])[:4]:
@@ -355,6 +391,7 @@ def _normalize(raw, ko_channel=None):
             "note": note,
             "lines": lns,          # 블로그 뉴스 팝업용 요약 줄 (11-05)
             "line_kinds": kinds,   # lines 와 같은 길이, 줄마다 "fact" | "opinion" (시황 해설 요청 46절)
+            "dirs": dirs(it),   # 대상별 방향 [{who, dir}] (12-05 블로그 요청, yutb-sub doc/요청-대상별-방향.md)
         })
     picks, seen = [], set()
     for p in (_pick(x) for x in (raw.get("picks") or [])[:50]):
@@ -553,6 +590,9 @@ def summarize(title, channel, text, log=print):
         raise SummarizeError(str(e)) from e
     check_lines(data, body, log=log)
     fix_numbers(data, log)
+    n = Counter(x["dir"] for it in data["issues"] for x in it["dirs"])
+    if n:   # 12-05 대상별 방향: 첫 회차 개수를 블로그에 알려 주려고 (숫자만이라 공개 로그에도)
+        log("대상별 방향 " + " · ".join(f"{k} {n[k]}" for k in DIR_MARK.values() if n[k]))
     return data
 
 
