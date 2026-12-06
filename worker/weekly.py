@@ -446,7 +446,8 @@ def tail_out(raw, ctx, log=print):
         log(f"  tail: 남은 문장 {len(keep)}개 → tail 없음")
         return None
     nums = []   # 숫자 표기 (12-05 블로그 요청). 문장 검사가 끝난 뒤에 바꾼다
-    out = {"heading": c.num_fix(heading, nums), "body": c.num_fix(c.unsign(c.marks_clean(" ".join(keep), heading, log)), nums)}
+    out = {"heading": c.famous_titled(c.num_fix(heading, nums)),   # 유명인 직함은 검사 뒤에 붙인다 (12-06)
+           "body": c.famous_titled(c.num_fix(c.unsign(c.marks_clean(" ".join(keep), heading, log)), nums))}
     c.num_log(nums, log)
     return out
 
