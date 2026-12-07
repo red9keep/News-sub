@@ -9,6 +9,14 @@ import httpx
 from google import genai
 from google.genai import errors, types
 
+# google-genai 3.x는 httpx가 아니라 httpx2로 보낸다 (12-07: httpx2.ReadTimeout이 httpx 예외로 잡히지 않음). 둘 다 받는다
+try:
+    import httpx2
+    _TIMEOUT_ERRORS = (httpx.TimeoutException, httpx2.TimeoutException)
+    _TRANSPORT_ERRORS = (httpx.TransportError, httpx2.TransportError)
+except ImportError:
+    _TIMEOUT_ERRORS, _TRANSPORT_ERRORS = (httpx.TimeoutException,), (httpx.TransportError,)
+
 import config
 import reasons
 
@@ -198,10 +206,10 @@ def _with_retries(call, log, has_next=False):
                 time.sleep(wait)
                 continue
             raise TranscribeError(f"Gemini 오류: {reasons.explain(e)}") from e
-        except httpx.TimeoutException as e:
+        except _TIMEOUT_ERRORS as e:
             # 다시 기다려도 같을 가능성이 커서 재시도하지 않는다 (재시도하면 한 영상이 30분을 잡는다)
             raise TranscribeError(f"Gemini 응답 없음 ({config.TRANSCRIBE_TIMEOUT_MIN}분 넘음)") from e
-        except httpx.TransportError as e:
+        except _TRANSPORT_ERRORS as e:
             # Server disconnected 등 연결 끊김도 혼잡 때 난다 (10-23 · 10-28 시험). 5xx처럼 다시 시도한다
             last_err = e
             wait = 10 * attempt

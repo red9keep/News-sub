@@ -63,6 +63,10 @@ on:
         description: "61절 다시 쓰기: '호출 실패'로 빠진 편을 남은 몫 안에서 다시 씀. date · slot · dry를 주면 그 편으로 시험"
         type: boolean
         default: false
+      evening:
+        description: "64절 Q57 18:00: 그날 저녁 편이 없거나 호출 실패 · 마감 넘김이면 3.6 Flash로 한 번. date · dry를 주면 그 편으로 시험"
+        type: boolean
+        default: false
       briefing_dir:
         description: "표본 묶음 폴더 (worker 기준, 예: samples/weekly-2026-11-28). dry 시험에서만 (59절)"
         type: string
@@ -114,6 +118,7 @@ jobs:
           [ -n "$ROUND" ] && args="$args --round $ROUND"
           [ "$RECHECK" = "true" ] && args="$args --recheck"
           [ "$RETRY" = "true" ] && args="$args --retry"
+          [ "$EVENING" = "true" ] && args="$args --evening"
           echo "python commentary.py $args"
           python commentary.py $args
         env:
@@ -128,8 +133,11 @@ jobs:
           RECHECK: ${{ inputs.recheck }}
           WEEKLY: ${{ inputs.weekly }}
           RETRY: ${{ inputs.retry }}
+          EVENING: ${{ inputs.evening }}
           # 61절 다시 쓰기 켜기. 비우면 꺼짐: 정시 실행 뒤 다시 쓰기 · 09:20 · 12:20 실행 모두 안 함 (dry 시험만 됨)
           COMMENTARY_RETRY: ${{ vars.COMMENTARY_RETRY }}
+          # 64절 Q57 18:00 다시 쓰기 켜기. 비우면 꺼짐: 18:00 실행은 1분 안에 끝남 (dry 시험만 됨)
+          COMMENTARY_EVENING: ${{ vars.COMMENTARY_EVENING }}
           BRIEFING_DIR: ${{ inputs.briefing_dir }}
           # 주간 시황 켜기 (58절). 비우면 꺼짐: 평일 실행 그대로 · 주간 편은 dry · force 손 실행만. 켤 때 cron-trigger 시각도 같이 더한다
           COMMENTARY_WEEKLY: ${{ vars.COMMENTARY_WEEKLY }}

@@ -854,8 +854,13 @@ class OutOfBudget(llm.LLMError):
 
 # 61절 다시 쓰기: 키마다 남은 몫 {키 이름: 상한}. 있으면 기본 모델 상한을 키마다 이 값으로 (budget보다 작을 때)
 RETRY_CAPS = None
-# 61절 다시 쓰기: 한 번만 시도 — 안 되면 쉬지 않고, 예비 모델(3.6 Flash)도 쓰지 않고 바로 skip
+# 61절 다시 쓰기 · 64절 18:00 다시 쓰기: 한 번만 시도 — 안 되면 쉬지 않고, 예비 모델로 넘어가지 않고 바로 skip
 NO_WAIT = False
+# 64절 Q57: 저녁 1차가 빠진 평일 18:00에 3.6 Flash로만 한 번 더 (COMMENTARY_EVENING 켜야 저장)
+EVENING_AT = (18, 0)
+EVENING_OPEN = ((17, 30), (19, 30))   # 이 사이에 시작한 실행만 쓴다 (늦게 돈 실행이 20:30 2차와 겹치지 않게)
+EVENING_STOP = (19, 50)               # 이 시각까지 저장 못 하면 skip (20:20부터 쓰는 2차 앞)
+EVENING_BUDGET = 3                    # 3.6 Flash 키마다 상한 (정시 실행 예비와 같은 값)
 # 이번 실행에서 쓴 키 목록 (story_keys가 채움). run이 tries 칸에 키별 요청 수를 적을 때 본다
 RUN_KEYS = []
 
@@ -900,6 +905,9 @@ def story_call(prompt, what, keys, log, budget=STORY_BUDGET, field="used", model
                                   attempts=min(STORY_ATTEMPTS, left), wait_429=False)
         except llm.LLMError as e:
             last = e
+            if llm.timed_out(e):   # 64절: 응답 없음 · 끊김은 키 탓이 아니다. 다음 키로 또 10분씩 기다리지 않는다
+                log(f"  {k['name']}: 호출 실패 ({e}) → 응답 없음이라 다음 키로 넘어가지 않음")
+                raise
             log(f"  {k['name']}: 호출 실패 ({e})" + (" → 다음 키로" if i + 1 < len(keys) else ""))
             continue
         finally:
@@ -1997,7 +2005,7 @@ def story_write(ctx, prompt, model=None, log=print, deadline=None, budget=STORY_
         except llm.LLMError as e:   # 두 키 모두 안 됨 (한도 · 혼잡) → 예비 모델로 한 번, 그래도 안 되면 쉬었다가 다시
             if NO_WAIT:   # 61절 다시 쓰기: 한 번만. 다음 기회로 넘긴다
                 config.GEMINI_API_KEY = main_key
-                log(f"  {m}: 호출이 안 됨 ({e}) → 다시 쓰기는 다음 기회로")
+                log(f"  {m}: 호출이 안 됨 ({e}) → 이번 실행은 여기서 끝, 다음 기회로")
                 raise Skip("호출 실패") from e
             if cur == m and fb and not fb_out and not late():
                 log(f"  {m}: 모든 키로 호출 실패 ({e}) → 쉬기 전에 {fb}로 이 편을 써 봄")
@@ -2174,14 +2182,25 @@ def retry_until(day, slot):
     return base.replace(hour=h, minute=m)
 
 
-def _try_entry(t0, label, r0, result):
-    """tries 칸 한 줄: 이 실행의 시작 시각 · 키별 요청 수 · 503 · 429 수 · 결과."""
+def _snap():
+    """실행 시작 때 실패 수 (_try_entry가 이 실행 몫만 셀 때 뺀다)."""
+    return {**llm.responses, "timeout": llm.timeouts_total}
+
+
+def _try_entry(t0, label, r0, result, fb_only=False):
+    """tries 칸 한 줄: 이 실행의 시작 시각 · 키별 요청 수 · 503 · 429 · 응답 없음 수 · 결과.
+    fb_only: 이 실행은 3.6 Flash만 썼다 (64절 18:00) → 요청 수를 calls(Hydrogen, 61절 몫 셈)가 아니라 fb에."""
     got = {c: n - r0.get(c, 0) for c, n in llm.responses.items() if n - r0.get(c, 0)}
-    e = {"at": t0.isoformat(timespec="seconds"), "run": label,
-         "calls": {k["name"]: k["used"] for k in RUN_KEYS},
+    used = {k["name"]: k["used"] for k in RUN_KEYS}
+    fb = {k["name"]: k["fb"] for k in RUN_KEYS}
+    if fb_only:
+        fb, used = {n: used[n] + fb[n] for n in used}, {n: 0 for n in used}
+    e = {"at": t0.isoformat(timespec="seconds"), "run": label, "calls": used,
          "n503": sum(n for c, n in got.items() if c >= 500), "n429": got.get(429, 0), "result": result}
-    if any(k["fb"] for k in RUN_KEYS):
-        e["fb"] = {k["name"]: k["fb"] for k in RUN_KEYS}
+    if any(fb.values()):
+        e["fb"] = fb
+    if llm.timeouts_total - r0.get("timeout", 0):   # 64절: 응답 없음 · 연결 끊김 (있을 때만)
+        e["nTimeout"] = llm.timeouts_total - r0.get("timeout", 0)
     return e
 
 
@@ -2329,14 +2348,58 @@ def retry_once(status, log=print, out=print, stop=None, dry=False, target=None, 
         RETRY_CAPS, NO_WAIT = None, False
 
 
-def run(day, slot, status, force=False, dry=False, log=print, out=print, model=None, rnd=None, week=False, retry=False):
+def evening_on():
+    """64절 Q57 스위치 (GitHub 변수 COMMENTARY_EVENING). 꺼져 있으면 dry 시험만 된다."""
+    import os
+    return (os.environ.get("COMMENTARY_EVENING") or "").strip().lower() in ("1", "on", "true", "yes")
+
+
+def evening_target(doc):
+    """18:00에 다시 쓸 저녁 편인가: 문서가 없거나(실행이 죽음) '호출 실패' · '마감 넘김' skip."""
+    if doc is None:
+        return True
+    return doc.get("status") == "skip" and (str(doc.get("reason") or "").startswith("호출 실패")
+                                           or doc.get("reason") == "마감 넘김")
+
+
+def evening_once(status, log=print, out=print, dry=False, day=None):
+    """64절 Q57: 평일 18:00, 그날 저녁 편이 없거나 '호출 실패' · '마감 넘김' skip이면 3.6 Flash로만 한 번 쓴다.
+    ready(round 1)로 저장하고 블로그를 부른다. 20:30 2차는 지금처럼 rev를 올려 고쳐 쓴다.
+    day를 주면(dry 시험) 지금 상태 · 시각과 상관없이 그 편을 써 본다."""
+    global NO_WAIT
+    now = datetime.now(config.KST)
+    if day is None:
+        day = now.strftime("%Y-%m-%d")
+        if now.weekday() >= 5:
+            log(f"18시 다시 쓰기: 주말 ({day}) → 안 함")
+            return None
+        if not (EVENING_OPEN[0] <= (now.hour, now.minute) < EVENING_OPEN[1]):
+            log(f"18시 다시 쓰기: 할 때가 아님 ({now:%H:%M}) → 안 함")
+            return None
+        doc = existing(f"{day}-pm")
+        if not evening_target(doc):
+            log(f"18시 다시 쓰기: {day}-pm 이 이미 있음 (status {doc.get('status')}"
+                + (f", {doc.get('reason')}" if doc.get("reason") else "") + ") → 요청 0, 끝")
+            return None
+        log(f"18시 다시 쓰기: {day}-pm " + ("문서 없음" if doc is None else f"skip ({doc.get('reason')})")
+            + f" → {STORY_FALLBACK}로 한 번 (키마다 {EVENING_BUDGET}번까지, Hydrogen 안 씀)")
+    NO_WAIT = True
+    try:
+        return run(day, "pm", status, dry=dry, log=log, out=out, model=STORY_FALLBACK, rnd=1, evening=True)
+    finally:
+        NO_WAIT = False
+
+
+def run(day, slot, status, force=False, dry=False, log=print, out=print, model=None, rnd=None, week=False, retry=False,
+        evening=False):
     """한 편 쓰기. dry면 저장하지 않고 글을 out으로 (시험 결과). force · dry면 마감 · 쓰는 시각을 보지 않는다.
     rnd: 1차 (아침 07:40 · 저녁 16:55 마감) · 2차 (아침 08:30 · 저녁 20:40 마감). 비우면 지금 시각으로 정한다.
     week: 월요일 아침 편을 주간 미리 보기로 쓴다 (57 · 58절). 주간 시황을 켜면(COMMENTARY_WEEKLY) 늘 그렇다
-    retry: 61절 다시 쓰기 (force · round 2로 부름). tries 칸의 run을 '다시 쓰기'로 적는다"""
+    retry: 61절 다시 쓰기 (force · round 2로 부름). tries 칸의 run을 '다시 쓰기'로 적는다
+    evening: 64절 Q57 18:00 (round 1, 재료는 지금까지, 마감 EVENING_STOP, model · 키마다 EVENING_BUDGET). tries의 run은 '18시'"""
     global RUN_KEYS
     import weekly
-    RUN_KEYS, t0, r0 = [], datetime.now(config.KST), dict(llm.responses)
+    RUN_KEYS, t0, r0 = [], datetime.now(config.KST), _snap()
     if weekly.ON and weekly.owned(day, slot):
         # 58절 Q50: 토 pm · 일 am · 일 pm은 주간 편 자리. 평일용 실행(16:40 · 20:30 · 일요일 아침)은 읽지도 쓰지도 않는다
         log(f"시황 해설 {day}-{slot}: 주간 편 자리 ({weekly.kind_of(day, slot)[0]}) → 평일 실행은 쓰지 않고 끝")
@@ -2349,8 +2412,15 @@ def run(day, slot, status, force=False, dry=False, log=print, out=print, model=N
     r1_end, r1_wait = ROUND1[slot]
     if rnd == 1:
         end = end.replace(hour=r1_end[1], minute=r1_end[2])   # 1차 마감은 2차 마감과 같은 날
-    log(f"시황 해설 {key}{f' {rnd}차' if rnd else ''}: 재료 {start:%m-%d %H:%M} ~ {end:%m-%d %H:%M} KST, 마감 {end:%H:%M}")
-    free = force or dry
+    deadline = end
+    if evening:   # 64절 Q57: 재료는 1차 시간대에 18:00까지 나온 방송을 더함, 마감은 2차(20:20부터 씀) 앞
+        end = min(now, window(day, slot)[1])
+        deadline = end.replace(hour=EVENING_STOP[0], minute=EVENING_STOP[1], second=0, microsecond=0)
+    log(f"시황 해설 {key}{' 18시' if evening else f' {rnd}차' if rnd else ''}: 재료 {start:%m-%d %H:%M} ~ {end:%m-%d %H:%M} KST, "
+        f"마감 {deadline:%H:%M}")
+    free = force or dry or evening
+    if dry or (free and not evening):
+        deadline = None
     old = None
     if not free:
         opens = end - timedelta(minutes=WRITE_OPEN_MIN[slot])
@@ -2364,7 +2434,7 @@ def run(day, slot, status, force=False, dry=False, log=print, out=print, model=N
                 log("이미 있음 → 끝 (다시 쓰려면 --force)")
                 return None
             log(f"이미 있는 글이 이번 차례 전에 써짐 ({made.astimezone(config.KST):%m-%d %H:%M}, rev {old.get('rev')}) → 다시 씀")
-    label = "다시 쓰기" if retry else "손" if force else f"{rnd}차"
+    label = "다시 쓰기" if retry else "18시" if evening else "손" if force else f"{rnd}차"
     # 61절 Q56: 옛 tries 줄을 이어 쓰려고 이미 있는 문서를 읽는다 (force면 old는 비워 둔 채 — 덮어쓰기 규칙은 그대로)
     prev = old if old is not None else (None if dry else existing(key))
     doc = {"date": day, "slot": slot, "format": "story", "reason": "", "title": "", "summary": "", "overview": "",
@@ -2405,9 +2475,9 @@ def run(day, slot, status, force=False, dry=False, log=print, out=print, model=N
         log(f"재료 영상 {len(items)}개, 묶음 {'있음' if briefing else '없음'}")
         doc["briefing"] = f"{day}-{slot}" if briefing else None
         write = weekly.compose if week else story_compose   # 월요일 아침 = 미국 이번 주 미리 보기 (57절)
-        doc.update(write(day, slot, items, briefing, model, log, deadline=None if free else end,
-                         budget=STORY_BUDGETS.get((slot, rnd), STORY_BUDGET)))
-        if not free and datetime.now(config.KST) > end:
+        doc.update(write(day, slot, items, briefing, model, log, deadline=deadline,
+                         budget=EVENING_BUDGET if evening else STORY_BUDGETS.get((slot, rnd), STORY_BUDGET)))
+        if deadline is not None and datetime.now(config.KST) > deadline:
             raise Skip("마감 넘김")
         doc["status"] = status
         if rnd:
@@ -2421,8 +2491,12 @@ def run(day, slot, status, force=False, dry=False, log=print, out=print, model=N
             return None
         doc.update(status="skip", reason=e.args[0], title="", summary="", overview="", market="", drivers=[],
                    sectors=[], points=[], takeaway="", oneLine="", banner={}, tickers=[], sources=[])
-    entry = _try_entry(t0, label, r0, doc["status"])
-    if doc["status"] == "skip" and doc["reason"] == "호출 실패":
+    entry = _try_entry(t0, label, r0, doc["status"], fb_only=evening)
+    # 64절 Q58: 503 · 429 · 응답 없음 때문에 마감을 넘긴 편도 '호출 실패'로 (61절 다시 쓰기 · 18:00 대상이 되게)
+    failed_late = doc["reason"] == "마감 넘김" and (entry["n503"] or entry["n429"] or entry.get("nTimeout"))
+    if doc["status"] == "skip" and (doc["reason"] == "호출 실패" or failed_late):
+        if failed_late:
+            log("마감 넘김이지만 이 실행에서 호출이 실패했음 → 호출 실패로 적음")
         doc["reason"] = _fail_reason(entry)
         if not doc.get("kind"):
             doc["retryUntil"] = retry_until(day, slot).isoformat(timespec="seconds")
@@ -2459,6 +2533,9 @@ def main():
     ap.add_argument("--model", help=f"쓸 모델 (기본 {STORY_MODEL}, NVIDIA는 nvidia:z-ai/glm-5.3)")
     ap.add_argument("--round", type=int, choices=[1, 2], help="1차 (아침 07:40 · 저녁 16:55 마감) · 2차 (아침 08:30 · 저녁 20:40 마감). 기본: 아침 07:50 · 저녁 18시 전이면 1차")
     ap.add_argument("--recheck", action="store_true", help="지난 시험 글을 모델 없이 묶음 칸 대조만 다시 (12-01)")
+    ap.add_argument("--evening", action="store_true",
+                    help="64절 Q57: 평일 18:00, 그날 저녁 편이 없거나 호출 실패 · 마감 넘김이면 3.6 Flash로 한 번 "
+                         "(COMMENTARY_EVENING 켜야 저장). --date · --dry를 주면 그 편으로 시험")
     ap.add_argument("--retry", action="store_true",
                     help="61절: '호출 실패'로 빠진 편을 남은 몫 안에서 다시 쓰기 (COMMENTARY_RETRY 켜야 저장). "
                          "--date · --slot · --dry를 주면 그 편으로 시험")
@@ -2483,6 +2560,18 @@ def main():
     # 저장소가 공개라 글 · 걸린 문장은 실행 로그에 찍지 않는다. 시험 결과(trials, 웹 설정 > 시험 결과)에 담는다 (11-18).
     # 집 PC에서는 전처럼 화면에도 찍힌다
     kind = "시험 (dry)" if dry else "쓰는 과정"
+    if a.evening:   # 64절 Q57: 18:00 실행, 또는 dry 시험 (--date)
+        if not dry and not evening_on():
+            print("18시 다시 쓰기 꺼져 있음 (COMMENTARY_EVENING) → 끝")
+            return
+        if a.date and not dry:
+            sys.exit("--evening --date는 --dry 시험에서만")
+        rep = private.Report("commentary", f"시황 해설 18시 다시 쓰기{f' {day}-pm' if a.date else ''} {kind}")
+        try:
+            evening_once(status, log=rep.log, out=rep.line, dry=dry, day=day if a.date else None)
+        finally:
+            rep.save()
+        return
     if a.retry:   # 61절: 09:20 · 12:20 실행, 또는 dry 시험 (--date · --slot)
         target = None
         if a.date:
