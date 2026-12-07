@@ -98,6 +98,12 @@ def _call_gemini(prompt, model):
         )
     except errors.APIError as e:
         raise _Retry(e.code, f"Gemini 오류 {e.code}: {str(e)[:200]}") from e
+    except Exception as e:
+        # 12-07 저녁 1차: 3.6 Flash 가 10분 응답 없음(httpx2.ReadTimeout) → 잡지 못해 실행 전체가 죽음.
+        # SDK 아래 연결 오류(시간 초과 · 끊김)는 _Timeout 으로 넘겨 다시 시도 · 쉬기 흐름을 타게 한다
+        if type(e).__module__.split(".")[0] in ("httpx", "httpx2", "httpcore"):
+            raise _Timeout(f"Gemini 연결 문제 ({type(e).__name__}): {str(e)[:200]}") from e
+        raise
     return resp.text or ""
 
 
