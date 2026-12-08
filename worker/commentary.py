@@ -1831,6 +1831,15 @@ CHANNEL_SPEAKER = re.compile(r"(?<![가-힣A-Za-z0-9])((?:[가-힣A-Za-z0-9&]+ )
 FOREIGN_SUBJECT = re.compile(r"(?<![가-힣A-Za-z(])([가-힣]{1,5} [가-힣]{1,5})(\([^()]{2,30}\))?(?=(?:은|는|이|가|도|의)\s)")
 
 
+def speaker_names(ctx):
+    """방송 요약의 발언자 · 종목 의견 발언자 '이름 (소속)'에서 이름만 {이름}."""
+    if not hasattr(ctx, "_speakers"):
+        xs = [x for it in ctx.items for x in (it.get("speakers") or [])]
+        xs += [p.get("speaker") for it in ctx.items for p in (it.get("picks") or []) if isinstance(p, dict)]
+        ctx._speakers = {re.split(r"\s*\(", str(x))[0].strip() for x in xs if x}
+    return ctx._speakers
+
+
 def person_problems(s, ctx, named):
     """채널 사람을 주어로 쓴 문장 · 소속 없이 처음 나온 외국 사람. named: 이 글에서 이미 (소속)과 함께 나온 이름 (글 순서대로 채움)."""
     out = []
@@ -1846,8 +1855,8 @@ def person_problems(s, ctx, named):
             continue
         if name in named or name in famous or set(name.split()) & LEAD_WORDS:
             continue
-        if name not in ctx.material or not foreign_name(name, ctx):
-            continue
+        if name not in speaker_names(ctx) or not foreign_name(name, ctx):
+            continue   # 방송 요약의 발언자 목록에 있는 사람만 ('안보 우려' · '규제 리스크' 같은 낱말을 사람으로 잡지 않게)
         named.add(name)   # 한 사람에 한 번만 걸어 준다
         out.append(f"{SOFT}외국 사람 '{name}': 소속 없이 나옴 → 처음 나올 때 '{name}(소속 직함)'으로. "
                    "재료에 소속이 없으면 그 사람의 말은 빼고 쓴다")
