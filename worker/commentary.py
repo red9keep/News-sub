@@ -1604,8 +1604,7 @@ def famous_plain(t):
         return m.group(1) + _josa_any(m.group(1), m.group(2) or "")
     for p in famous_plain.pats:
         t = p.sub(one, t)
-    t = _CEO_ONLY.sub(lambda m: CEO_OF[m.group(1)] + _josa_any(CEO_OF[m.group(1)], m.group(2)), t)   # '엔비디아 CEO는' → '젠슨 황은'
-    return ARM_KO.sub("Arm", t)
+    return _CEO_ONLY.sub(lambda m: CEO_OF[m.group(1)] + _josa_any(CEO_OF[m.group(1)], m.group(2)), t)   # '엔비디아 CEO는' → '젠슨 황은'
 
 
 # 12-08 사용자: 국가 정상은 나올 때마다 직함, 그 밖의 유명인(CEO · 회장 · 창업자)은 글에서 처음 나올 때 한 번만
@@ -1635,7 +1634,8 @@ def famous_titled(t, seen=None):
                 seen.add(i)
             return f"{m.group(1)} {title}" + _josa_any(say, m.group(2) or "")
         t = p.sub(one, t)
-    return t
+    # 'Arm' 표기는 검사가 끝난 뒤에 바꾼다 (검사 전에 바꾸면 재료의 '암 CEO'와 달라 소속 검사에 걸림, 12-08 시험)
+    return ARM_KO.sub("Arm", t)
 
 
 def famous_walk(x):
