@@ -940,9 +940,14 @@ STORY_RULES = """글쓰기 규칙:
    국내 사람은 이름을 쓰지 않고 '소속 직함'으로만 쓴다 ('대신증권 투자전략가는', '삼성증권 리서치센터장은').
    한 글에 같은 소속의 국내 사람이 둘 이상 나올 때만 '소속 이름 직함'으로 가른다 ('대신증권 홍길동 투자전략가는').
    재료에 소속(회사 · 채널)이 없는 국내 사람의 말은 인용하지 않는다.
+   회사 · 이름은 모르고 채널만 아는 사람(기자 · 앵커 · 진행자 · 출연자 · 패널)의 말은 그 사람을 주어로 쓰지 않는다
+   ('매경TV 기자는 …를 우려했습니다'처럼 쓰지 않는다). 말한 내용만 쓰고, 그 문장 끝 마침표 바로 앞에 '(채널 이름)'을 붙인다
+   ('내년 금리 전망치가 오르면 변동성이 커질 수 있다는 우려도 나왔습니다(매경TV).').
+   외국 애널리스트 · 전략가도 처음 나올 때 소속을 붙인다 ('벤 캘로(베어드 애널리스트)는'). 재료에 소속이 없으면 그 사람의 말은 쓰지 않는다.
    다만 누구나 아는 인물(국가 정상 · 세계적 기업 창업자 · CEO처럼 이름만으로 독자가 아는 사람: 트럼프 · 시진핑 · 푸틴 · 김정은 ·
-   이재명 · 일론 머스크 · 젠슨 황 · 팀 쿡 · 워런 버핏 등)은 국내 · 외국 모두 괄호 없이 '이름 직함'으로 쓴다
-   ('트럼프 대통령은', '푸틴 대통령과', '시진핑 국가주석은', '젠슨 황 CEO가'). 나라 · 회사 이름('미국 · 엔비디아')은 붙이지 않는다.
+   이재명 · 일론 머스크 · 젠슨 황 · 팀 쿡 · 워런 버핏 등)은 국내 · 외국 모두 괄호 없이 '이름 직함'으로 쓴다.
+   국가 정상은 나올 때마다 직함을 붙이고('트럼프 대통령은', '푸틴 대통령과', '시진핑 국가주석은'),
+   그 밖의 유명인은 글에서 처음 나올 때만 붙이고 그다음부터는 이름만 쓴다('젠슨 황 CEO가 … 젠슨 황은'). 나라 · 회사 이름('미국 · 엔비디아')은 붙이지 않는다.
    자리가 소식 자체인 문장('CEO 복귀', '대통령 취임', '사임')과 지금 자리가 아닌 말('트럼프 전 대통령')은 그대로 쓴다. 연준 위원 · 장관 · 애널리스트 같은 다른 사람은 위 규칙대로 소속 · 직함을 쓴다.
 7. 쉬운 말로 쓴다. '투심 · 하방 압력 · 유동성 재편 · 차익 실현세 · 견인 · 이중고 · 극대화' 같은 상투어 대신
    '투자 심리 · 내리는 힘 · 돈이 옮겨 간다 · 이익을 챙기려는 매도 · 이끌었습니다'처럼 풀어 쓴다.
@@ -1590,18 +1595,33 @@ def famous_plain(t):
     return t
 
 
-def famous_titled(t):
+# 12-08 사용자: 국가 정상은 나올 때마다 직함, 그 밖의 유명인(CEO · 회장 · 창업자)은 글에서 처음 나올 때 한 번만
+ALWAYS_TITLED = {"대통령", "국가주석", "국무위원장", "총리"}
+
+
+def famous_titled(t, seen=None):
     """검사가 끝난 글에서 누구나 아는 인물 뒤에 직함을 붙인다 ('트럼프가' → '트럼프 대통령이', '젠슨 황의' → '젠슨 황 CEO의').
     famous_plain을 거친 글이라 이름은 맨 이름이다. 이름 바로 뒤에 조사가 올 때만 붙인다
-    ('트럼프 행정부' · '트럼프 관세' · '트럼프, 시진핑 회담' · '트럼프 대통령 취임' · '트럼프 전 대통령'은 그대로)."""
+    ('트럼프 행정부' · '트럼프 관세' · '트럼프, 시진핑 회담' · '트럼프 대통령 취임' · '트럼프 전 대통령'은 그대로).
+    seen: 이 글에서 이미 직함을 붙인 인물(FAMOUS 번호). 정상이 아닌 인물은 처음 한 번만 붙인다 (12-08).
+    여러 칸을 글 읽는 순서대로 같은 seen으로 부르면 글 전체에서 한 번이다. 비우면 이 글자열 안에서 한 번."""
     if not isinstance(t, str) or not t:
         return t
+    if seen is None:
+        seen = set()
     if not hasattr(famous_titled, "pats"):
         famous_titled.pats = [(re.compile(rf"(?<!전 ){_EDGE}({_alt(names)}){_JOSA}"), title)
                               for names, _, _, title in FAMOUS]
-    for p, title in famous_titled.pats:
+    for i, (p, title) in enumerate(famous_titled.pats):
         say = "씨이오" if title == "CEO" else title   # 'CEO가' · 'CEO는' (받침 없이 읽음)
-        t = p.sub(lambda m: f"{m.group(1)} {title}" + _josa_any(say, m.group(2) or ""), t)
+
+        def one(m, i=i, title=title, say=say):
+            if title not in ALWAYS_TITLED:
+                if i in seen:
+                    return m.group(0)   # 두 번째부터는 이름만 ('젠슨 황은')
+                seen.add(i)
+            return f"{m.group(1)} {title}" + _josa_any(say, m.group(2) or "")
+        t = p.sub(one, t)
     return t
 
 
@@ -1804,6 +1824,36 @@ def story_replace(out, old, new):
         d["body"] = d["body"].replace(old, new)
 
 
+# 12-08 사용자: '매경TV 기자는 …를 우려했습니다' → 주어 없이 '…우려도 나왔습니다(매경TV).' (괄호는 블로그가 작은 회색 글씨로)
+CHANNEL_SPEAKER = re.compile(r"(?<![가-힣A-Za-z0-9])((?:[가-힣A-Za-z0-9&]+ ){0,2}[가-힣A-Za-z0-9&]+) "
+                             r"(기자|앵커|진행자|출연자|패널|사회자)(?:들)?(?=(?:은|는|이|가|도|의)\s)")
+# 12-08: '벤 캘로는'처럼 외국 애널리스트가 소속 없이 처음 나옴 → '벤 캘로(베어드 애널리스트)는'
+FOREIGN_SUBJECT = re.compile(r"(?<![가-힣A-Za-z(])([가-힣]{1,5} [가-힣]{1,5})(\([^()]{2,30}\))?(?=(?:은|는|이|가|도|의)\s)")
+
+
+def person_problems(s, ctx, named):
+    """채널 사람을 주어로 쓴 문장 · 소속 없이 처음 나온 외국 사람. named: 이 글에서 이미 (소속)과 함께 나온 이름 (글 순서대로 채움)."""
+    out = []
+    for m in CHANNEL_SPEAKER.finditer(s):
+        who = " ".join(t for t in m.group(1).split() if t not in LEAD_WORDS) or m.group(1)
+        out.append(f"{SOFT}채널 사람을 주어로 씀 ('{who} {m.group(2)}') → 그 사람을 주어로 쓰지 말고 말한 내용만 쓴 뒤 "
+                   f"문장 끝 마침표 바로 앞에 '({who})'를 붙인다")
+    famous = {n for names, _, _, _ in FAMOUS for n in names}
+    for m in FOREIGN_SUBJECT.finditer(s):
+        name = m.group(1)
+        if m.group(2):
+            named.add(name)
+            continue
+        if name in named or name in famous or set(name.split()) & LEAD_WORDS:
+            continue
+        if name not in ctx.material or not foreign_name(name, ctx):
+            continue
+        named.add(name)   # 한 사람에 한 번만 걸어 준다
+        out.append(f"{SOFT}외국 사람 '{name}': 소속 없이 나옴 → 처음 나올 때 '{name}(소속 직함)'으로. "
+                   "재료에 소속이 없으면 그 사람의 말은 빼고 쓴다")
+    return out
+
+
 def story_problems(out, ctx):
     """[(문장, 제목인가, [걸린 점])]. 제목 · 소제목은 title 규칙으로 본다."""
     units = [(out["title"], True)] + [(d["heading"], True) for d in out["drivers"]] + [(out["summary"], False)]
@@ -1815,7 +1865,7 @@ def story_problems(out, ctx):
     units += [(x, False) for x in out["checks"]] + [(x["check"], False) for x in out["sectors"]]
     lists = set(out["checks"]) | {x["check"] for x in out["sectors"]}   # 관전 포인트 · 업종 표 구절 (묶음 칸 대조는 안 함)
     ctx.field_n = 0   # 이번 검사에서 묶음 칸과 대조한 숫자 수 (12-01: '맞아서 통과'와 '대조할 숫자 없음'을 가르려고)
-    found = []
+    found, named = [], set()
     for s, title in units:
         mark, s = s, unmark(s)   # 28절: 검사는 강조 표시를 뗀 글로. 걸린 문장은 원래(표시 있는) 글로 돌려준다
         p = sentence_problems(s, ctx, title, STORY_FORBIDDEN)
@@ -1839,7 +1889,7 @@ def story_problems(out, ctx):
             p.append("독자에게 권하는 말투 ('…해야 한다')")
         if mark in prose:
             sp, strip = speaker_problems(s, ctx)
-            p += sp
+            p += sp + person_problems(s, ctx, named)
             for a, b in strip.items():
                 ctx.strips.setdefault(mark, {})[a] = b
         m = CLICHE.search(s)
@@ -2059,8 +2109,18 @@ def story_doc(ctx, out, keys, m, log=print):
         return unsign(t)
     nums = []
 
-    def fix(t):   # + 숫자 표기 (12-05 블로그 요청: '세 번' → '3번'). 숫자 대조 검사가 모두 끝난 뒤라 새로 생긴 숫자로 걸리지 않는다
-        return famous_titled(num_fix(base(t), nums))   # + 유명인 직함 '트럼프 대통령' (12-06, 배너는 이름만)
+    def fix(t, seen=None):   # + 숫자 표기 (12-05 블로그 요청: '세 번' → '3번'). 숫자 대조 검사가 모두 끝난 뒤라 새로 생긴 숫자로 걸리지 않는다
+        return famous_titled(num_fix(base(t), nums), seen)   # + 유명인 직함 '트럼프 대통령' (12-06, 배너는 이름만)
+    # 12-08: 정상이 아닌 유명인 직함은 본문에서 처음 한 번만 — 블로그 화면 순서(한눈에 보기 → 변수 → 업종 → 볼 것)대로 붙인다.
+    # 제목 · 검색 설명은 따로 보이는 곳이라 칸마다 따로 센다
+    seen = set()
+    overview = fix(marks_clean(out["overview"], "한눈에 보기", log), seen)
+    drivers = []
+    for d in out["drivers"]:
+        h = fix(d["heading"], seen)
+        drivers.append((h, fix(marks_clean(d["body"], d["heading"], log), seen)))
+    takeaway = fix(out["takeaway"], seen)
+    points = [fix(x, seen) for x in out["first"] + out["checks"]]
     text = base(" ".join(texts + out["first"]))
     tickers = [t for t in dict.fromkeys(x.strip().upper() for x in out["tickers"])
                if t in ctx.tickers and mentioned(t, ctx.tickers[t], text)]
@@ -2072,17 +2132,17 @@ def story_doc(ctx, out, keys, m, log=print):
                    "channels": ctx.center["channels"]} if ctx.center else None,
         "title": undash(fix(out["title"])),   # 19절 Q22: 그날 주제만. 날짜 · 편 이름은 블로그가 붙인다
         "summary": fix(out["summary"]),
-        "overview": fix(marks_clean(out["overview"], "한눈에 보기", log)),   # 28절 강조 **결과** · ==원인==
+        "overview": overview,   # 28절 강조 **결과** · ==원인==
         "indexLine": ctx.index_line,   # 묶음 숫자, 부호 없이 '1.12% 하락' (index_line)
         "market": "",   # 28절: 쓰지 않음 (블로그가 묶음 숫자로 업종 · 종목 표)
         "shape": ctx.shape["mode"],
-        "drivers": [{"heading": fix(d["heading"]), "body": fix(marks_clean(d["body"], d["heading"], log)),
+        "drivers": [{"heading": h, "body": b,
                      "topic": ctx.driver_cands[d["cand"] - 1]["topic"] if 1 <= d["cand"] <= len(ctx.driver_cands) else ""}
-                    for d in out["drivers"]],
+                    for d, (h, b) in zip(out["drivers"], drivers)],
         "sectors": [{**x, "check": num_fix(x["check"], nums)} for x in out["sectors"]],
         "pointsTitle": points_title(day, slot),
-        "points": [fix(x) for x in out["first"] + out["checks"]],
-        "takeaway": fix(out["takeaway"]),   # 28절 새 칸: 업종 · 종목 흐름의 뜻 한 문장, 혼자 읽히게
+        "points": points,
+        "takeaway": takeaway,   # 28절 새 칸: 업종 · 종목 흐름의 뜻 한 문장, 혼자 읽히게
         "oneLine": "",   # 28절: 화면에 안 씀
         "banner": banner,
         "tickers": tickers, "sources": sources, "model": (m if m.startswith("nvidia:") else f"gemini:{m}") + (" (예비 키)" if keys[0]["name"] == "예비 키" else ""),
