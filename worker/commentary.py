@@ -117,6 +117,19 @@ def load_summaries(start, end):
     return items
 
 
+# 70절 Q65: 블로그 주간 묶음 칸. 월요일 아침 묶음에도 붙는다 (kind: week-preview). 평일 틀 글은 이 칸 없이 쓴다
+WEEK_KEYS = ("kind", "week", "records", "earnings", "us_last")
+
+
+def weekday_briefing(b, log=print):
+    """평일 틀로 쓸 때: 묶음에서 주간 칸을 뺀다 (글 재료 · 숫자 대조에 주간 숫자가 섞이지 않게)."""
+    drop = [k for k in WEEK_KEYS if k in b]
+    if not drop:
+        return b
+    log(f"묶음의 주간 칸 {' · '.join(drop)} → 평일 글이라 빼고 씀")
+    return {k: v for k, v in b.items() if k not in WEEK_KEYS}
+
+
 def load_briefing(day, slot, log=print):
     """블로그 묶음 파일. 없음(404) · 깨짐 · 그날 것이 아님이면 None → 방송만으로 쓴다."""
     key = f"{day}-{slot}"
@@ -2400,8 +2413,10 @@ def run(day, slot, status, force=False, dry=False, log=print, out=print, model=N
     global RUN_KEYS
     import weekly
     RUN_KEYS, t0, r0 = [], datetime.now(config.KST), _snap()
-    if weekly.ON and weekly.owned(day, slot):
-        # 58절 Q50: 토 pm · 일 am · 일 pm은 주간 편 자리. 평일용 실행(16:40 · 20:30 · 일요일 아침)은 읽지도 쓰지도 않는다
+    if weekly.owned(day, slot) and (weekly.ON or not (force or dry)):
+        # 58절 Q50: 토 pm · 일 am · 일 pm은 주간 편 자리. 평일용 실행(16:40 · 20:30 · 일요일 아침)은 읽지도 쓰지도 않는다.
+        # 70절 Q65: 주간 시황이 꺼져 있어도 예약 실행은 그렇다 (블로그 주간 묶음이 생기면 그것으로 평일 틀 글을 쓸 수 있어서).
+        # 꺼져 있을 때 손 실행(force · dry)만 그 자리에 평일 틀로 쓸 수 있다
         log(f"시황 해설 {day}-{slot}: 주간 편 자리 ({weekly.kind_of(day, slot)[0]}) → 평일 실행은 쓰지 않고 끝")
         return None
     week = (week or weekly.ON) and weekly.kind_of(day, slot) is not None
@@ -2458,6 +2473,8 @@ def run(day, slot, status, force=False, dry=False, log=print, out=print, model=N
                 briefing = load_briefing(day, slot, log)
             if briefing is not None:
                 items = load_summaries(start, min(end, datetime.now(config.KST)))
+        if briefing is not None and not week:
+            briefing = weekday_briefing(briefing, log)
         made = (old or {}).get("createdAt")
         if old and old.get("status") == "ready" and old.get("round") == 1 and made and made >= end.replace(hour=12 if slot == "pm" else 0):
             new = [it for it in items if it.get("createdAt") and it["createdAt"] > made]
