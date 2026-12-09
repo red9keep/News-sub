@@ -48,6 +48,9 @@ on:
       channels:
         description: "picks: 쉼표로 구분한 채널 이름 (일부만 써도 됨, 예: 당잠사). 비우면 모든 채널"
         default: ""
+      add_time:
+        description: "channels: 이 시각(HH:MM)을 channels 입력 채널(이름 일부, 쉼표)의 수집 예약에 더함. save면 저장"
+        default: ""
       save:
         description: "picks: 뽑은 종목 의견을 Firestore에 저장 (지난 영상 채우기)"
         type: boolean
@@ -173,11 +176,13 @@ jobs:
         if: inputs.mode == 'channels'
         run: |
           pip install -r worker/requirements.txt
-          if [ -n "$CHANNELS" ]; then python worker/add_channels.py --find "$CHANNELS"
+          if [ -n "$ADD_TIME" ]; then python worker/add_channels.py --add-time "$ADD_TIME" --names "$CHANNELS" ${{ inputs.save && '--add' || '' }}
+          elif [ -n "$CHANNELS" ]; then python worker/add_channels.py --find "$CHANNELS"
           else python worker/add_channels.py ${{ inputs.save && '--add' || '' }}; fi
         env:
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+          ADD_TIME: ${{ inputs.add_time }}
           CHANNELS: ${{ inputs.channels }}
 
       # 종목 의견 수익률 · 적중률 계산 (prices.yml과 같은 것을 손으로). save를 끄면 Firestore에 쓰지 않고 찍기만
