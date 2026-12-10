@@ -1,4 +1,7 @@
-"""Storage 이번 달 요청 수를 보고, 무료 몫에 가까워지면 Slack으로 알린다 (11-16, usage.yml이 하루 한 번).
+"""Storage 이번 달 요청 수 · Firestore 하루 문서 수를 보고, 무료 몫에 가까워지면 Slack으로 알린다 (11-16, usage.yml이 하루 한 번).
+
+Firestore (12-10): 끝난 태평양 날짜 하루 문서 읽기 · 쓰기 · 지우기 (firestore.googleapis.com/document/*_count, 수집기 · 블로그 모두).
+- 무료 하루 읽기 5만 · 쓰기 2만 · 지우기 2만 → 80%(FIRESTORE_READ_ALERT 등으로 바꿈) 넘으면 알림, 같은 날 한 번. 최근 7일은 로그에 찍는다
 
 버킷 요청은 Cloud Monitoring storage.googleapis.com/api/request_count로 센다 (수집기 · 블로그 모두 포함).
 - 쓰기(Class A: 올리기 · 목록 등) 무료 월 5천 → WRITE_ALERT(기본 4천) 넘으면 알림
@@ -72,6 +75,46 @@ def month_counts(session, project, bucket, now=None):
         params["pageToken"] = body["nextPageToken"]
 
 
+# ---------- Firestore 하루 읽기 · 쓰기 (12-10 사용자 요청) ----------
+# 무료 몫은 하루 단위이고 미국 태평양 자정(KST 17:00, 서머타임이면 16:00)에 초기화된다
+FS_FREE = {"read": 50000, "write": 20000, "delete": 20000}
+FS_ALERT = {k: int(os.environ.get(f"FIRESTORE_{k.upper()}_ALERT") or v * 8 // 10) for k, v in FS_FREE.items()}
+FS_NAMES = {"read": "읽기", "write": "쓰기", "delete": "지우기"}
+
+
+def firestore_days(session, project, days=7, now=None):
+    """끝난 태평양 날짜 days일 치 [(날짜, {read, write, delete})], 오래된 것부터."""
+    from datetime import timedelta
+    from zoneinfo import ZoneInfo
+    pt = ZoneInfo("America/Los_Angeles")
+    now = (now or datetime.now(timezone.utc)).astimezone(pt)
+    end = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    out = {}
+    for kind in FS_FREE:
+        params = {
+            "filter": f'metric.type="firestore.googleapis.com/document/{kind}_count"',
+            "interval.startTime": (end - timedelta(days=days)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "interval.endTime": end.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "aggregation.alignmentPeriod": "86400s",
+            "aggregation.perSeriesAligner": "ALIGN_SUM",
+            "aggregation.crossSeriesReducer": "REDUCE_SUM",
+        }
+        url = f"https://monitoring.googleapis.com/v3/projects/{project}/timeSeries"
+        while True:
+            r = session.get(url, params=params, timeout=30)
+            r.raise_for_status()
+            body = r.json()
+            for ts in body.get("timeSeries", []):
+                for p in ts.get("points", []):
+                    t = datetime.fromisoformat(p["interval"]["endTime"].replace("Z", "+00:00")).astimezone(pt)
+                    day = (t - timedelta(hours=1)).strftime("%Y-%m-%d")   # 구간 끝 = 다음 날 0시 → 그 앞날
+                    out.setdefault(day, dict.fromkeys(FS_FREE, 0))[kind] += int(p["value"].get("int64Value", 0))
+            if not body.get("nextPageToken"):
+                break
+            params["pageToken"] = body["nextPageToken"]
+    return sorted(out.items())
+
+
 def split(counts):
     reads = sum(n for m, n in counts.items() if m in READ_METHODS)
     return sum(counts.values()) - reads, reads
@@ -98,10 +141,24 @@ def main():
           f"읽기 {reads:,} / 무료 {READ_FREE:,}")
     for m, n in sorted(counts.items(), key=lambda x: -x[1]):
         print(f"  {m}: {n:,} ({'읽기' if m in READ_METHODS else '쓰기'})")
+    fs = firestore_days(session, project, now=now)
+    print("Firestore 하루 문서 수 (태평양 날짜, KST 17:00 ~ 다음 날 17:00): "
+          + " · ".join(f"{FS_NAMES[k]} 무료 {v:,}" for k, v in FS_FREE.items()))
+    for day, c in fs:
+        print(f"  {day}: " + " · ".join(f"{FS_NAMES[k]} {c[k]:,}" for k in FS_FREE))
     if args.print:
         return
 
     store.init()
+    if fs:   # 끝난 마지막 하루만 본다. 같은 날 알림은 한 번
+        day, c = fs[-1]
+        for k, free in FS_FREE.items():
+            n, key = c[k], f"firestore-{k}"
+            if n < FS_ALERT[k] or _sent_this_month(key, day):
+                continue
+            over = "무료 몫을 넘음, 넘는 만큼 요금" if n >= free else f"무료 {free:,}까지 {free - n:,} 남음"
+            if notify.send([f"Firestore 문서 {FS_NAMES[k]}가 {day}(태평양 날짜) 하루 {n:,}건 — {over} (알림 기준 {FS_ALERT[k]:,})"]):
+                store.set_alert_day(key, day)
     checks = [("storage-write", writes, WRITE_ALERT, WRITE_FREE, "쓰기(올리기 · 목록)"),
               ("storage-read", reads, READ_ALERT, READ_FREE, "읽기(받기)")]
     for key, n, alert, free, what in checks:

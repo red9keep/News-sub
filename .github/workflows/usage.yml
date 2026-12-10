@@ -1,6 +1,7 @@
 name: usage
 
 # Storage 이번 달 요청 수 확인 (worker/usage.py, 11-16). 쓰기 4천 · 읽기 4만을 넘으면 Slack 알림 (한 달에 한 번).
+# 12-10: Firestore 하루 문서 읽기 · 쓰기 · 지우기도 본다 (무료 몫의 80% 넘은 날 알림, Variables FIRESTORE_*_ALERT)
 # 기준은 Variables STORAGE_WRITE_ALERT · STORAGE_READ_ALERT로 바꿀 수 있다
 on:
   schedule:
@@ -38,3 +39,6 @@ jobs:
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
           STORAGE_WRITE_ALERT: ${{ vars.STORAGE_WRITE_ALERT }}
           STORAGE_READ_ALERT: ${{ vars.STORAGE_READ_ALERT }}
+          FIRESTORE_READ_ALERT: ${{ vars.FIRESTORE_READ_ALERT }}
+          FIRESTORE_WRITE_ALERT: ${{ vars.FIRESTORE_WRITE_ALERT }}
+          FIRESTORE_DELETE_ALERT: ${{ vars.FIRESTORE_DELETE_ALERT }}
