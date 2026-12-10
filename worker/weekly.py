@@ -147,8 +147,24 @@ def field_check(ctx):
         ctx.field_n = getattr(ctx, "field_n", 0) + weekly.field_n - before
         if p and any(n and n in p for n in index_names) and any(c.field_number_problem(s, v) is None for v in days):
             p = None
-        return p or (schedule_number_problem(s, words, cols) if words else None)
+        p = p or (schedule_number_problem(s, words, cols) if words else None)
+        return p or (foreign_total_problem(s) if getattr(ctx, "foreign_pending", False) else None)
     return check
+
+
+# 76절: 외국인 값이 빠진 날(foreign_pending)이 있으면 다 찬 한 주로 읽히는 말을 막는다
+_FOREIGN_WEEK = re.compile(r"(?:이번\s*주|한\s*주|주간|일주일)[^.。]{0,12}외국인|외국인[^.。]{0,8}(?:주간|한\s*주|이번\s*주)")
+_FOREIGN_TOTAL = re.compile(r"합계|합산|총\s|누적|전체|내내|모두")
+_FOREIGN_UNTIL = re.compile(r"[월화수목금]요일\s*까지|\d+일\s*까지")
+
+
+def foreign_total_problem(s):
+    """외국인 한 주 흐름을 '이번 주 합계'처럼 다 찬 주로 쓰면 문제. '목요일까지 …'처럼 끝날을 밝히면 통과."""
+    if not _FOREIGN_WEEK.search(s) or _FOREIGN_UNTIL.search(s):
+        return None
+    if _FOREIGN_TOTAL.search(s) or re.search(r"주간\s*(?:순매수|순매도)", s):
+        return "외국인 값이 빠진 날이 있어 한 주 전체로 쓸 수 없음 — 값이 있는 마지막 날까지로 ('목요일까지 …')"
+    return None
 
 
 # ---------- 70절 Q68 · 74절: chart.after 문장 세기 (블로그와 같은 법) ----------
@@ -325,6 +341,9 @@ def _numbers_rule(b, kind, market):
     if market == "KR" and w.get("figures"):
         r += (" 외국인 순매수 주간 합 · 원/달러 주간 변화는 week.figures 값을 쓴다. 외국인 순매수는 days에 적힌 날까지의 합이라 "
               "그 마지막 날을 밝혀 쓴다 ('목요일까지 외국인은 …').")
+    if market == "KR" and w.get("foreign_pending"):   # 76절
+        r += (f" 외국인 값이 아직 없는 날({', '.join(map(str, w['foreign_pending']))})이 있다. 외국인 흐름은 그날을 뺀 "
+              "값이 있는 마지막 날까지로만 쓴다 ('목요일까지 나흘 연속 순매수'). '이번 주 외국인 합계'처럼 다 찬 한 주로 읽히는 말은 쓰지 않는다.")
     derived = [str(x.get("name")) for x in w.get("indices") or [] if x.get("prev_basis") == "derived"]
     if derived:   # 59절: 지난주 묶음이 없어 되짚은 기준 → 주간 등락 숫자를 쓰지 않는다
         r += f" {' · '.join(derived)}의 주간 등락은 기준 종가가 되짚은 값이라 숫자로 쓰지 않는다 (오름 · 내림 방향만)."
@@ -435,6 +454,7 @@ def compose(day, slot, items, briefing, model=None, log=print, deadline=None, bu
     ctx.week_views = _views(briefing, market)
     if kind == "week-preview":   # 73절: 일정 이름 곁 숫자 검사 (평일 글에 이미 있는 숫자는 통과)
         ctx.sched_words, ctx.cols_text = schedule_words(briefing), cols
+    ctx.foreign_pending = bool((briefing.get("week") or {}).get("foreign_pending")) and market == "KR"
     ctx.field_check = field_check(ctx)
     ctx.driver_cands = _candidates(kind, market, main_cols, briefing)
     review = kind == "week-review"
