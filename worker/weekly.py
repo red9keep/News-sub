@@ -527,7 +527,9 @@ def _broadcasts(day, slot, now):
         return []
     base = _d(day).replace(tzinfo=config.KST)
     start = base + timedelta(days=f[0], hours=f[1], minutes=f[2])
-    return c.load_summaries(start, now)
+    # 75절 Q71: 지난 편을 나중에 dry 로 다시 돌려도 재료가 같게, 방송 끝은 그 편 마감(일 06:55)까지
+    end = min(now, base.replace(hour=SUN_DEADLINE[0], minute=SUN_DEADLINE[1])) if _d(day).weekday() == 6 else now
+    return c.load_summaries(start, end)
 
 
 def run_one(day, slot, status, dry=False, force=False, log=print, out=print, model=None, rnd=1, deadline=None):
