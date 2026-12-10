@@ -749,9 +749,11 @@ def run_one(day, slot, status, dry=False, force=False, log=print, out=print, mod
             return None
         doc.update(status="skip", reason=e.args[0], round=rnd)
     if dry:
-        if doc["status"] != "skip":
-            out(f"\n===== 주간 시황 =====\n{markdown(doc)}\n===== 끝 =====\n")
+        md = markdown(doc) if doc["status"] != "skip" else None
+        if md:
+            out(f"\n===== 주간 시황 =====\n{md}\n===== 끝 =====\n")
         out(json.dumps(doc, ensure_ascii=False, indent=2, default=str))
+        c.dry_files(key, doc, md, log)
         return doc
     c.save(key, doc, log)
     return doc

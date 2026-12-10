@@ -149,6 +149,20 @@ def news_at(b):
     return t if t.tzinfo else t.replace(tzinfo=config.KST)
 
 
+def dry_files(key, doc, md, log=print):
+    """77절 ①: dry 결과를 DRY_OUT_DIR 폴더에 {key}.json · {key}.md 로도 남긴다 (Actions artifact로 받음). 비우면 안 씀"""
+    d = os.environ.get("DRY_OUT_DIR")
+    if not d:
+        return
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, f"{key}.json"), "w", encoding="utf-8") as f:
+        f.write(json.dumps(doc, ensure_ascii=False, indent=2, default=str) + "\n")
+    if md:
+        with open(os.path.join(d, f"{key}.md"), "w", encoding="utf-8") as f:
+            f.write(md + "\n")
+    log(f"dry 파일: {d}/{key}.json" + (" · .md" if md else ""))
+
+
 def load_briefing(day, slot, log=print):
     """블로그 묶음 파일. 없음(404) · 깨짐 · 그날 것이 아님이면 None → 방송만으로 쓴다."""
     key = f"{day}-{slot}"
@@ -2555,10 +2569,12 @@ def run(day, slot, status, force=False, dry=False, log=print, out=print, model=N
     _with_try(doc, prev, entry)
     log(f"이번 실행: 요청 {entry['calls']} · 503 {entry['n503']} · 429 {entry['n429']} · 이 편 503 합 {doc['busy']}")
     if dry:
+        md = None
         if doc["status"] != "skip":
             md = weekly.markdown(doc) if doc.get("kind") else story_markdown(doc)
             out(f"\n===== 시황 글 =====\n{md}\n===== 끝 =====\n")
         out(json.dumps(doc, ensure_ascii=False, indent=2, default=str))
+        dry_files(key, doc, md, log)
         return doc
     save(key, doc, log)
     if doc["status"] == "ready":   # 49절 Q43: 저장 직후 블로그 발행 부르기. skip · draft-test는 부르지 않음
