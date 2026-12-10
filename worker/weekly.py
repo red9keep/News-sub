@@ -544,7 +544,7 @@ def _chart_rule(b, market):
     if market == "US" and len(w.get("indices") or []) >= 2:
         kinds.append('{"kind": "idx", "names": [week.indices 의 지수 이름 2개], "after": N} (두 지수 하루 등락 막대)')
     return ('"그 본문에 끼울 그래프 하나 또는 null. ' + " / ".join(kinds).replace('"', "'")
-            + ". N = 본문 몇째 문장 뒤에 끼울지 (숫자, 0 = 본문 앞). 문단마다 다른 그래프로. 그래프가 필요 없으면 null"')
+            + '. N = 본문 몇째 문장 뒤에 끼울지 (숫자, 0 = 본문 앞). 문단마다 다른 그래프로. 그래프가 필요 없으면 null"')
 
 
 def _close_marks(t):
