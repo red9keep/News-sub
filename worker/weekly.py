@@ -151,6 +151,22 @@ def field_check(ctx):
     return check
 
 
+# ---------- 70절 Q68 · 74절: chart.after 문장 세기 (블로그와 같은 법) ----------
+# 문장 끝 = '다.' 또는 강조 표시가 마침표 앞에서 닫힌 '다**.' · '다==.', 뒤가 공백이거나 글 끝.
+# 평일 검사용 sentences()(. ! ? 뒤 공백)와 다르다 → chart.after 숫자는 반드시 이것으로 센다
+CHART_END = re.compile(r"다(?:\*\*|==)?\.(?=\s|$)")
+
+
+def chart_sentences(text):
+    """본문 → 블로그가 세는 문장들. chart.after = 이 목록에서 몇째 문장 뒤 (0 = 본문 앞)."""
+    out, at = [], 0
+    for m in CHART_END.finditer(text or ""):
+        out.append(text[at:m.end()].strip())
+        at = m.end()
+    rest = (text or "")[at:].strip()
+    return out + ([rest] if rest else [])
+
+
 # ---------- 73절: 미리 보기 일정 숫자 (지난번 값 · 예상치는 묶음에 없다) ----------
 
 _SCHED_STOP = {"미국", "한국", "중국", "일본", "유럽", "발표", "주간", "장중", "다음", "마감", "뒤", "날", "동향"}
