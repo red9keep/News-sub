@@ -113,6 +113,8 @@ def load_summaries(start, end):
     items = []
     for d in q.stream():
         r = d.to_dict() or {}
+        if r.get("group") in config.COMMENTARY_EXCLUDE_GROUPS:   # 12-10: 투자은행 채널은 블로그 칼럼용만 (시황 재료 아님)
+            continue
         r["id"] = d.id
         items.append(r)
     items.sort(key=lambda r: r.get("createdAt") or start)

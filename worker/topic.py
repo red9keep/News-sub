@@ -34,16 +34,18 @@ JSON 배열로만 답합니다: [{"id": "영상 ID", "keep": true, "why": "10자
 last_error = None  # 마지막 판정 실패 이유 (로그용)
 
 
-def classify(videos):
-    """videos: {영상 ID: {"title", "description"}} → {영상 ID: (keep, why)}. 실패하면 빈 dict, 이유는 last_error."""
+def classify(videos, rule=""):
+    """videos: {영상 ID: {"title", "description"}} → {영상 ID: (keep, why)}. 실패하면 빈 dict, 이유는 last_error.
+    rule: 채널 문서 topicRule — 이 채널에만 더하는 판정 규칙 (12-10 투자은행 채널: 전망 영상만)."""
     global last_error
     last_error = None
     if not videos:
         return {}
     items = [{"id": vid, "title": v.get("title", ""), "description": (v.get("description") or "")[:300]}
              for vid, v in videos.items()]
+    prompt = PROMPT.replace("영상 목록:\n", f"이 채널에만 더하는 규칙 (위보다 먼저): {rule}\n\n영상 목록:\n") if rule else PROMPT
     try:
-        rows = llm.generate_json(PROMPT + json.dumps(items, ensure_ascii=False), what="걸러내기")
+        rows = llm.generate_json(prompt + json.dumps(items, ensure_ascii=False), what="걸러내기")
         if isinstance(rows, dict):  # 모델이 {"videos": [...]}처럼 감싸서 줄 때
             rows = next((v for v in rows.values() if isinstance(v, list)), [])
         out = {}

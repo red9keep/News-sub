@@ -201,8 +201,10 @@ class Collector:
         self.run.log(f"[{name}] 최신 {len(ids)}개 확인" + (" (필수 채널)" if required else ""))
         if ch.get("titleMatch"):
             ids = self.filter_titles(ids, details, ch_id, name, ch["titleMatch"])
+        if ch.get("minSec"):
+            ids = self.filter_short(ids, details, ch_id, name, int(ch["minSec"]))
         if not required and config.TOPIC_FILTER:
-            self.filter_topics(ids, details, ch_id, name)
+            self.filter_topics(ids, details, ch_id, name, ch.get("topicRule") or "")
         for vid in ids:
             self.process_video(vid, details.get(vid), ch_id, name, forced=False, required=required)
         # 한도 초과로 중간에 멈추면 여기까지 오지 않으므로, 다음 실행에서 이 채널을 다시 처리한다
@@ -234,14 +236,35 @@ class Collector:
             self.run.log(f"[{ch_name}] 제목에 '{pattern}' 없는 영상 {n}개 건너뜀")
         return keep
 
-    def filter_topics(self, ids, details, ch_id, ch_name):
+    def filter_short(self, ids, details, ch_id, ch_name, min_sec):
+        """채널 minSec보다 짧은 영상은 받지 않는다 (12-10 투자은행 채널: 같은 편의 발췌 · 세로 영상(Shorts, 3분 이하)이
+        전체 편과 같이 올라와 같은 내용을 두 번 받게 됨). 처음 보는 것만 건너뜀으로 기록한다."""
+        keep, n = [], 0
+        for vid in ids:
+            info = details.get(vid)
+            if not info or info.get("live") != "none" or int(info.get("durationSec") or 0) >= min_sec:
+                keep.append(vid)   # 정보 없음 · 라이브는 process_video가 다룬다
+                continue
+            n += 1
+            if vid in self.handled or store.get_video(vid) is not None:
+                continue
+            self.handled.add(vid)
+            store.set_video(vid, channelId=ch_id, channelName=ch_name, title=info["title"],
+                            url=f"https://www.youtube.com/watch?v={vid}", publishedAt=info.get("publishedAt"),
+                            durationSec=info.get("durationSec"), status="skipped", titleFiltered=True,
+                            error=f"짧은 영상: {min_sec}초 미만 (발췌 · Shorts)")
+        if n:
+            self.run.log(f"[{ch_name}] {min_sec}초 미만 영상 {n}개 건너뜀")
+        return keep
+
+    def filter_topics(self, ids, details, ch_id, ch_name, rule=""):
         """처음 보는 영상만 제목 · 설명으로 판정해, 글감과 관계없으면 자막을 받지 않고 건너뜀으로 기록한다."""
         fresh = {vid: details[vid] for vid in ids
                  if vid not in self.handled and details.get(vid) and details[vid]["live"] == "none"
                  and store.get_video(vid) is None}
         if not fresh:
             return
-        verdicts = topic.classify(fresh)
+        verdicts = topic.classify(fresh, rule)
         if not verdicts:
             self.run.log(f"[{ch_name}] 주제 판정 실패, 걸러내지 않고 모두 받습니다 ({topic.last_error})", "error")
             return
@@ -496,6 +519,9 @@ class Collector:
                 self.summary_failed += 1
                 self.summary_cause = reasons.explain(e)
             return False
+        group = (self.channels.get(meta.get("channelId")) or {}).get("limitGroup")
+        if group in config.COMMENTARY_EXCLUDE_GROUPS:   # 12-10: 블로그가 투자은행 요약을 가려내는 표시 · 시황 해설 재료에서 뺌
+            meta = {**meta, "group": group}
         try:
             store.save_summary(vid, data, meta)
         except Exception as e:  # Firestore 쓰기 실패: 알리고, 요약은 다음 실행에서 다시

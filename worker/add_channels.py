@@ -18,13 +18,16 @@ import youtube
 
 TEMPLATE = "SBS Biz 증시인사이트"
 # 채널마다 다른 값. 나머지(times · limitGroup · language · enabled …)는 TEMPLATE에서 복사
+IB_RULE = ("투자은행 공식 채널이다. 전략가 · 이코노미스트 · 애널리스트가 시장 · 경제 · 금리 · 업종 · 종목 · 자산배분 전망을 말하는 "
+           "영상만 keep=true. 경영자 · 창업자 대담, 리더십 · 조직 · 채용 · 경력, 사회공헌, 회사 홍보, 개인 재무 상식은 keep=false")
+# 12-10 (요청-투자은행-공식-채널-추가.md, 사용자 결정): 투자은행 공식 채널 셋. 블로그 칼럼 재료, 시황 해설 재료에서는 뺌
+# 묶음 ib (세 채널 합 하루 5편) · 하루 두 번(07:20 미국 채널 마지막 회차 · 19:00 한국 채널 회차) · 언어 en
+# 3분 이하(발췌 · Shorts)는 받지 않는다 — 골드만삭스 발췌, JP모건 같은 제목 두 번째 편이 모두 Shorts (12-10 피드 확인)
+IB = {"limitGroup": "ib", "times": ["07:20", "19:00"], "language": "en", "count": 10, "minSec": 181, "topicRule": IB_RULE}
 NEW = [
-    {"name": "한국경제TV 마켓 브리핑",
-     "url": "https://www.youtube.com/playlist?list=PLh6kUo7pqm_7boGq7-3vPXgUN2Xq6vq8i", "count": 6},
-    # 하나TV 채널 업로드에 섞여 올라옴 (11-13 확인: 평일 1개, "…l 261113 하나증권 리서치센터 모닝브리프").
-    # "▼ 261113 모닝브리프 바로가기" 안내 영상 · 예능 영상은 빼려고 "리서치센터 모닝브리프"만 받는다 (collector.filter_titles)
-    {"name": "하나증권 모닝브리프", "url": "https://www.youtube.com/channel/UCP8KMauNQ5YhTL8fzoSYcfQ", "count": 10,
-     "titleMatch": r"리서치센터\s*모닝\s*브리프"},
+    {"name": "Morgan Stanley", "url": "https://www.youtube.com/channel/UCz6RzD6KG_hH_oHb2kyW5jQ", **IB},
+    {"name": "Goldman Sachs", "url": "https://www.youtube.com/channel/UCyz6-taovlaOkPsPtK4KNEg", **IB},
+    {"name": "J.P. Morgan Asset Management", "url": "https://www.youtube.com/channel/UCzRipjQYhKGNFdTHNMzNfIQ", **IB},
 ]
 # 복사하지 않는 필드 (채널마다 다르거나 수집기가 채우는 것)
 NO_COPY = {"name", "url", "playlistId", "lastRunAt", "createdAt", "count", "dayMax", "titleMatch", "required",
