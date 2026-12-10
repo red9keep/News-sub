@@ -238,12 +238,12 @@ WEEK_PROMPT = """당신은 주식 투자 블로그 '알파스코프'의 시황 �
 독자는 이 글 하나로 {reader}를 알고 싶어 합니다. 숫자 확인은 블로그가 주간 지수 칸 · 요일별 흐름 · 업종 표 · 일정 표로 따로 그립니다.
 이 글은 날짜순으로 하루씩 늘어놓는 일지가 아니라, 문장과 문장이 원인 → 결과 → 남은 것으로 이어지는 전문가 시황입니다.
 
-길이: overview · drivers 본문{len_more}을 모두 합쳐 800~1,000자 (공백 포함, 강조 표시 빼고). 넘치면 문장을 줄인다.
+길이: overview · drivers 본문{len_more}을 모두 합쳐 {length} (공백 포함, 강조 표시 빼고). 넘치면 문장을 줄인다.
 
 JSON 객체 하나로만 답합니다:
 {schema}
 
-drivers: 아래 '변수 후보'에서 고르고 가장 가까운 후보 번호를 cand에 적는다. 한 변수에 여러 후보(여러 요일)가 묶여도 된다. 변수끼리 내용이 겹치지 않게 한다. drivers는 2개 (많아도 3개).
+drivers: 아래 '변수 후보'에서 고르고 가장 가까운 후보 번호를 cand에 적는다. 한 변수에 여러 후보(여러 요일)가 묶여도 된다. 변수끼리 내용이 겹치지 않게 한다. {n_drivers}
 {drivers_rule}
 강조 표시 (overview · drivers[].body{tail_mark}에만. 다른 칸에는 넣지 않는다):
 - **말** = 결과 · 핵심 사실 (지수 · 종목의 결정적 움직임, 실적 숫자, 발표된 결정 · 일정). 문단마다 1곳.
@@ -277,9 +277,11 @@ REVIEW_SCHEMA = """{{
   "overview": "한눈에 보기. 3문장 한 문단: ① 한 주가 어떻게 흘렀나 ② 왜 (원인 한두 가지를 인과로) ③ 다음 주에 남은 것. 지수 종가 · 주간 등락 숫자는 쓰지 않는다 (화면에 주간 지수 칸이 따로 있다). 강조 표시를 넣는다",
   "drivers": [
     {{"cand": 변수 후보 번호 (숫자),
-      "heading": "변수 이름 (15자 안)",
-      "body": "한 문단 3문장 (많아도 4). 한 주를 움직인 변수 하나로 여러 날을 묶고, 어느 요일 일인지 밝힌다 ('수요일 …'). ① 무슨 일 (핵심 숫자 하나) ② 시장에 왜 중요했나, 앞 변수와 이어서 ③ 엇갈리는 시각 또는 남은 것. 강조 표시를 넣는다"}}
+      "heading": "물음에 답하는 꼴 ('… 까닭', 15자 안)",
+      "body": "한 문단 6~7문장. 하루씩 보면 안 보이고 한 주를 합쳐야 보이는 것 하나 (지수끼리 차이 · 종목 한 주 등락 · 수급과 지수의 엇갈림). 어느 요일 일인지 밝힌다 ('수요일 …'). 무슨 일 → 왜 → 엇갈리는 시각 · 남은 것으로 잇는다. 종목 한 주 등락은 week.movers, 외국인 하루씩은 week.foreign_days 숫자로. 평일 시황 글 문장을 옮기지 않고 새로 쓴다. 강조 표시를 넣는다",
+      "chart": {chart_kinds}}}
   ],
+  "day_notes": {{"YYYY-MM-DD": "장이 열린 날마다 그날 지수를 움직인 까닭 한 문장 (50자 안팎, '-습니다'체, 강조 표시 없이). 날짜는 week.days 의 date 그대로"}},
   "takeaway": "한 주 업종 · 종목 흐름의 뜻 한 문장 ('-습니다'체). 숫자 없이, 혼자 읽히게 ('이는 · 이처럼 · 결국'으로 시작하지 않는다). 강조 표시는 넣지 않는다",
   "sectors": [{{"name": "업종 이름 (주간 데이터 week.sectors에 적힌 그대로)", "check": "다음 주에 볼 것 한 구절 (20자 안)"}}],{tail}
   "banner": {{"titles": [["첫 줄", "2번째 줄"], ["첫 줄", "2번째 줄"]], "keys": ["무엇 + 방향 낱말", "…"]}},
@@ -372,6 +374,7 @@ def _candidates(kind, market, main_cols, b):
     import commentary as c
     out = []
     if kind == "week-review":
+        out += _week_cands(b, market)   # 69절: 한 주를 합쳐야 보이는 것
         for k, d in main_cols:
             for x in d.get("drivers") or []:
                 body = c.unmark(x.get("body", ""))
@@ -459,14 +462,14 @@ def compose(day, slot, items, briefing, model=None, log=print, deadline=None, bu
     ctx.driver_cands = _candidates(kind, market, main_cols, briefing)
     review = kind == "week-review"
     secs = [float(x["chg_pct"]) for x in (w.get("sectors") or []) if c._pct(x.get("chg_pct"))]
-    ctx.shape = {"mode": "week", "rule": "", "min": 2 if len(ctx.driver_cands) >= 2 else 1, "max": 3, "overview": "3문장",
+    ctx.shape = {"mode": "week", "rule": "", "min": 2 if len(ctx.driver_cands) >= 2 else 1, "max": 2 if review else 3, "overview": "3문장",
                  "table": review and bool(secs)}
     ctx.candidates = []   # 관전 포인트 · 장 시작 줄은 쓰지 않는다 (points는 빈 배열, 일정 표는 블로그가 그림)
     ctx.schedule = [] if wkey != (0, "am") else ctx.schedule   # 월요일은 평일 묶음 calendar 날짜 말 대조 그대로
     what, question, reader = _what(kind, market)
     tail = review and market == "KR"
     if review:
-        schema = REVIEW_SCHEMA.format(tail=TAIL_SCHEMA.format() if tail else "")
+        schema = REVIEW_SCHEMA.format(tail=TAIL_SCHEMA.format() if tail else "", chart_kinds=_chart_rule(briefing, market))
         drivers_rule = ("돌아보기: 날짜순으로 하루씩 늘어놓지 않는다. 한 주를 움직인 변수 2~3개로 다시 묶는다. "
                         "sectors는 3~5개, week.sectors에 있는 업종만 (등락 숫자는 블로그가 붙이니 쓰지 않는다). "
                         "다음 주 이야기는 overview 3번째 문장에만 짧게 (미리 보기 편이 따로 있다).")
@@ -488,6 +491,8 @@ def compose(day, slot, items, briefing, model=None, log=print, deadline=None, bu
     prompt = WEEK_PROMPT.format(
         what=what, span=_span(briefing), question=question, reader=reader,
         len_more=" · tail 본문 · takeaway" if tail else (" · takeaway" if review else ""), schema=schema,
+        length="1,100~1,400자" if review else "800~1,000자",
+        n_drivers="drivers는 2개." if review else "drivers는 2개 (많아도 3개).",
         drivers_rule=drivers_rule, tail_mark=" · tail.body" if tail else "",
         rules=c.STORY_RULES.format(**common), numbers_rule=_numbers_rule(briefing, kind, market),
         cands="\n".join(x["text"] for x in ctx.driver_cands) or "(없음 → 재료에서 직접 고른다, cand는 0)",
@@ -498,9 +503,161 @@ def compose(day, slot, items, briefing, model=None, log=print, deadline=None, bu
     doc = c.story_doc(ctx, out, keys, m, log)
     doc.update(kind=kind, publishAt=publish_at(day, slot), indexLine="", pointsTitle="", points=[],
                tail=tail_out(raw, ctx, log) if tail else None)
+    if review:   # 69절 새 칸 (77절 ①): drivers[].chart · day_notes
+        charts_out(doc, out, raw, briefing, market, log)
+        doc["day_notes"] = day_notes_out(raw, ctx, briefing, log)
     if not review:
         doc.update(takeaway="", sectors=[])
     return doc
+
+
+def _pct_word(v):
+    return f"{abs(v):.2f}% {'상승' if v >= 0 else '하락'}"
+
+
+def _week_cands(b, market):
+    """69절 돌아보기 drivers: 하루씩 보면 안 보이고 한 주를 합쳐야 보이는 것 → 변수 후보 (앞자리)."""
+    w = b.get("week") or {}
+    out = []
+    idx = [x for x in w.get("indices") or [] if isinstance(x.get("chg_pct"), (int, float))]
+    if len(idx) >= 2:
+        out.append({"topic": "지수끼리 차이", "text": "[한 주] 지수끼리 차이 — "
+                    + " · ".join(f"{x['name']} {_pct_word(x['chg_pct'])}" for x in idx)})
+    mv = [x for x in w.get("movers") or [] if isinstance(x.get("chg_pct"), (int, float))]
+    if mv:
+        pick = mv[:2] + [x for x in mv[-2:] if x not in mv[:2]]
+        out.append({"topic": "종목 한 주 등락", "text": "[한 주] 종목 한 주 등락 (week.movers) — "
+                    + " · ".join(f"{x['name']} {_pct_word(x['chg_pct'])}" for x in pick)})
+    fd = w.get("foreign_days") or []
+    if market == "KR" and fd:
+        out.append({"topic": "외국인 수급과 지수", "text": "[한 주] 외국인 코스피 순매수와 지수 (week.foreign_days, 억원) — "
+                    + " · ".join(f"{x.get('weekday')} {x.get('kospi'):,}" for x in fd if isinstance(x.get("kospi"), (int, float)))})
+    return out
+
+
+def _chart_rule(b, market):
+    """69절 drivers[].chart 칸 설명 (그 편에서 쓸 수 있는 kind 만)."""
+    w = b.get("week") or {}
+    kinds = ['{"kind": "cum", "tickers": [week.movers 의 ticker 2개 — 본문에 이름이 나온 종목], "after": N}']
+    if market == "KR" and w.get("foreign_days"):
+        kinds.append('{"kind": "foreign", "after": N} (외국인 코스피 순매수 하루 막대)')
+    if market == "US" and len(w.get("indices") or []) >= 2:
+        kinds.append('{"kind": "idx", "names": [week.indices 의 지수 이름 2개], "after": N} (두 지수 하루 등락 막대)')
+    return ('"그 본문에 끼울 그래프 하나 또는 null. ' + " / ".join(kinds).replace('"', "'")
+            + ". N = 본문 몇째 문장 뒤에 끼울지 (숫자, 0 = 본문 앞). 문단마다 다른 그래프로. 그래프가 필요 없으면 null"')
+
+
+def _close_marks(t):
+    """74절: 마침표가 강조 표시 안에 있으면 밖으로 ('…했습니다.**' → '…했습니다**.')."""
+    return re.sub(r"다\.(\*\*|==)(?=\s|$)", r"다\1.", t or "")
+
+
+def _anchor(raw_body, final_body, after):
+    """AI 가 준 after(초안 문장 수) → 검사 · 고쳐 쓰기 뒤 본문에서의 자리 (70절 Q68). 뺀 문장만큼 당긴다."""
+    import commentary as c
+    from difflib import SequenceMatcher
+    rs = [c.unmark(x) for x in chart_sentences(raw_body)]
+    fs = [c.unmark(x) for x in chart_sentences(final_body)]
+    a = max(0, min(after, len(rs)))
+    for j in range(a - 1, -1, -1):
+        best = max(range(len(fs)), key=lambda i: SequenceMatcher(None, rs[j], fs[i]).ratio(), default=None)
+        if best is not None and SequenceMatcher(None, rs[j], fs[best]).ratio() >= 0.6:
+            return best + 1
+    return 0
+
+
+def charts_out(doc, out, raw, b, market, log=print):
+    """69절 drivers[].chart {kind, …, after}. 틀 · 대상이 어긋나면 그 칸만 비운다 (null)."""
+    import commentary as c
+    w = b.get("week") or {}
+    movers = {str(x.get("ticker") or "").upper(): x for x in w.get("movers") or []}
+    names = {str(x.get("name") or "") for x in w.get("indices") or []}
+    by_cand = {}
+    for d in (raw or {}).get("drivers") or []:
+        if isinstance(d, dict):
+            by_cand.setdefault((c._ints([d.get("cand")]) or [0])[0], d)
+    used = set()
+    for o, d in zip(out["drivers"], doc["drivers"]):
+        d["body"] = _close_marks(d["body"])
+        rd = by_cand.get(o["cand"]) or {}
+        ch, why = rd.get("chart"), None
+        d["chart"] = None
+        if not isinstance(ch, dict):
+            continue
+        kind, body = ch.get("kind"), c.unmark(d["body"])
+        try:
+            after = int(ch.get("after"))
+        except (TypeError, ValueError):
+            after = None
+        res = {"kind": kind}
+        if after is None:
+            why = "after 가 숫자가 아님"
+        elif kind == "cum":
+            ts = [str(t).strip().upper() for t in ch.get("tickers") or []][:2]
+            if len(ts) != 2 or len(set(ts)) != 2 or any(t not in movers for t in ts):
+                why = f"tickers 가 week.movers 2개가 아님 ({ts})"
+            elif any(movers[t].get("name") and movers[t]["name"] not in body for t in ts):
+                why = f"본문에 이름이 없는 종목 ({', '.join(movers[t]['name'] for t in ts if movers[t]['name'] not in body)})"
+            res["tickers"] = ts
+        elif kind == "foreign":
+            if market != "KR" or not w.get("foreign_days"):
+                why = "foreign 은 한국 편 · week.foreign_days 가 있을 때만"
+        elif kind == "idx":
+            ns = [str(x).strip() for x in ch.get("names") or []][:2]
+            if market != "US" or len(ns) != 2 or len(set(ns)) != 2 or any(n not in names for n in ns):
+                why = f"idx 는 미국 편 · week.indices 이름 2개 ({ns})"
+            res["names"] = ns
+        else:
+            why = f"모르는 kind ({kind})"
+        key = json.dumps({k: v for k, v in res.items()}, ensure_ascii=False, sort_keys=True)
+        if not why and key in used:
+            why = "앞 문단과 같은 그래프"
+        if why:
+            log(f"  chart 뺌 ({d['heading']}): {why}")
+            continue
+        used.add(key)
+        res["after"] = _anchor(c.plain(c._clean(rd.get("body"))), d["body"], after)
+        if res["after"] != after:
+            log(f"  chart.after {after} → {res['after']} ({d['heading']}: 뺀 · 고친 문장만큼)")
+        d["chart"] = res
+    doc["overview"] = _close_marks(doc["overview"])
+
+
+def day_notes_out(raw, ctx, b, log=print):
+    """69절 day_notes {날짜: 한 문장}. 걸린 문장은 고쳐 쓰지 않고 그날 칸만 뺀다 (tail 과 같은 길)."""
+    import commentary as c
+    days = [str(x.get("date")) for x in (b.get("week") or {}).get("days") or []]
+    notes = (raw or {}).get("day_notes")
+    if not isinstance(notes, dict):
+        log("  day_notes: 칸이 없음 → 빈 칸")
+        return {}
+    out, nums = {}, []
+    for day in days:
+        x = c.plain(c._clean(notes.get(day)))
+        x = c.unmark((c.sentences(x) or [""])[0]).strip()
+        if not x:
+            log(f"  day_notes {day}: 없음")
+            continue
+        x = c.famous_walk(x)   # 직함을 떼고 검사, 붙이기는 검사 뒤 (tail 과 같게)
+        p = c.sentence_problems(x, ctx, False, c.STORY_FORBIDDEN)
+        f = ctx.field_check(x, ctx)
+        if f:
+            p.append(f)
+        if not c.POLITE_END.search(x):
+            p.append("'-습니다'체가 아님")
+        p += c.speaker_problems(x, ctx)[0]
+        p = [y for y in p if not y.startswith(c.SOFT)]
+        if p:
+            log(f"    day_notes {day} 뺌 ({' · '.join(p)}):", x)
+            continue
+        if len(x) > 80:
+            log(f"  day_notes {day}: {len(x)}자 (50자 안팎보다 김, 그대로 둠)")
+        out[day] = c.famous_titled(c.num_fix(c.unsign(x), nums))
+    extra = [k for k in notes if k not in days]
+    if extra:
+        log(f"  day_notes: 장 날이 아닌 날짜 뺌 ({', '.join(map(str, extra))})")
+    c.num_log(nums, log)
+    return out
 
 
 def tail_out(raw, ctx, log=print):
@@ -646,6 +803,13 @@ def markdown(doc):
            "## " + ("한 주를 움직인 변수" if what == "돌아보기" else "다음 주 볼 것" if dt.weekday() == 6 else "이번 주 볼 것"), ""]
     for n, d in enumerate(doc["drivers"], 1):
         out += [f"**{n}. {d['heading']}**", "", d["body"], ""]
+        ch = d.get("chart")
+        if ch:
+            what = {"cum": f"누적 등락 선 {' · '.join(ch.get('tickers') or [])}", "foreign": "외국인 순매수 막대",
+                    "idx": f"지수 하루 등락 막대 {' · '.join(ch.get('names') or [])}"}.get(ch["kind"], ch["kind"])
+            out += [f"_[그래프: {what} — {ch['after']}째 문장 뒤]_", ""]
+    if doc.get("day_notes"):
+        out += ["## 요일별 한 줄 (day_notes)", ""] + [f"- {k} {WEEKDAY[_d(k).weekday()]}: {v}" for k, v in doc["day_notes"].items()] + [""]
     if doc.get("takeaway") or doc.get("sectors"):
         out += ["## 업종과 주요 종목", "", f"> {doc.get('takeaway') or '(takeaway 없음)'}", ""]
         if doc["sectors"]:
