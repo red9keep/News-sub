@@ -18,6 +18,7 @@
 import argparse
 import json
 import os
+import re
 import sys
 import time
 from datetime import datetime, timedelta
@@ -133,19 +134,64 @@ def _views(b, market):
 
 
 def field_check(ctx):
-    """주간 편 묶음 칸 대조: 주간 등락과 다르면, 지수는 그 주 어느 하루 값과 맞아도 통과 ('수요일 코스피 2% 하락')."""
+    """주간 편 묶음 칸 대조: 주간 등락과 다르면, 지수는 그 주 어느 하루 값과 맞아도 통과 ('수요일 코스피 2% 하락').
+    미리 보기는 일정 숫자 검사(73절)도 같은 자리에서 본다."""
     import commentary as c
     weekly, days, _ = ctx.week_views
     index_names = {str(x.get("name") or "") for x in weekly.briefing["close"]["indices"]}
+    words, cols = getattr(ctx, "sched_words", None), getattr(ctx, "cols_text", "")
 
     def check(s, _ctx):
         before = weekly.field_n
         p = c.field_number_problem(s, weekly)
         ctx.field_n = getattr(ctx, "field_n", 0) + weekly.field_n - before
         if p and any(n and n in p for n in index_names) and any(c.field_number_problem(s, v) is None for v in days):
-            return None
-        return p
+            p = None
+        return p or (schedule_number_problem(s, words, cols) if words else None)
     return check
+
+
+# ---------- 73절: 미리 보기 일정 숫자 (지난번 값 · 예상치는 묶음에 없다) ----------
+
+_SCHED_STOP = {"미국", "한국", "중국", "일본", "유럽", "발표", "주간", "장중", "다음", "마감", "뒤", "날", "동향"}
+_SCHED_ALIAS = {"CPI": ["소비자물가", "물가"], "PPI": ["생산자물가"], "FOMC": ["연준", "기준금리", "금리 결정"],
+                "고용보고서": ["고용 보고서", "비농업", "실업률", "고용 지표"], "실업수당": ["실업수당"],
+                "수출입": ["수출", "수입", "무역수지"], "만기": ["만기"]}
+# 날짜 · 시각 · 지수 이름 속 숫자는 일정 숫자가 아니다 → 지우고 본다
+_SCHED_SAFE = re.compile(r"\d{4}년|\d{1,2}\s*~\s*\d{1,2}일|\d{1,2}월(\s*\d{1,2}일)?|\d{1,2}일|\d{1,2}:\d{2}"
+                         r"|\d{1,2}시(\s*\d{1,2}분|\s*반)?|S&P\s*500|러셀\s*2000|코스피\s*200|나스닥\s*100")
+_SCHED_EXPECT = re.compile(r"(예상치|컨센서스|전망치|시장\s*예상|예상\s*범위|지난달|전월|직전|전년\s*동월|이전\s*발표)[^.?!]{0,15}?\d")
+_NUM = re.compile(r"\d+(?:[.,]\d+)*")
+
+
+def schedule_words(b):
+    """next_week.items 일정 이름 → 문장에서 찾을 낱말들."""
+    out = set()
+    for x in (b.get("next_week") or {}).get("items") or []:
+        for t in re.split(r"[\s()·~,/]+", str(x.get("what") or "")):
+            if len(t) >= 2 and not re.search(r"\d", t) and t not in _SCHED_STOP:
+                out.add(t)
+                for k, v in _SCHED_ALIAS.items():
+                    if k in t:
+                        out.update(v)
+    return sorted(out, key=len, reverse=True)
+
+
+def schedule_number_problem(s, words, cols=""):
+    """일정 이름 바로 곁(앞 4자 · 뒤 15자)에 숫자가 붙거나 '예상치 · 지난달 …' 뒤에 숫자가 오면 걸림.
+    그 숫자가 그 주 평일 시황 글에 이미 있으면 통과 (73절: 평일 글 숫자를 옮기는 것은 된다)."""
+    t = _SCHED_SAFE.sub(lambda m: " " * len(m.group()), s)
+    spans = [(m.start(), m.end() + 8) for m in _SCHED_EXPECT.finditer(t)]
+    for w in words:
+        for m in re.finditer(re.escape(w), t):
+            spans.append((max(0, m.start() - 4), m.end() + 15))
+    for a, z in spans:
+        nums = [m.group() for m in _NUM.finditer(t) if a <= m.start() < z]   # 숫자는 잘리지 않게 통째로
+        nums = [n for n in nums if not re.search(rf"(?<![\d.,]){re.escape(n)}(?![\d.,]\d|\d)", cols)]
+        if nums:
+            return (f"일정 숫자 {', '.join(nums)}: 지난번 값 · 예상치는 묶음에 없어 쓰지 않는다 "
+                    "(일정은 요일 · 한국 시각 · 이름으로만, 73절)")
+    return None
 
 
 # ---------- 프롬프트 ----------
@@ -371,6 +417,8 @@ def compose(day, slot, items, briefing, model=None, log=print, deadline=None, bu
     ctx.days |= {_d(k[:10]).day for k, _ in main_cols + extra_cols}
     ctx.strips = {}
     ctx.week_views = _views(briefing, market)
+    if kind == "week-preview":   # 73절: 일정 이름 곁 숫자 검사 (평일 글에 이미 있는 숫자는 통과)
+        ctx.sched_words, ctx.cols_text = schedule_words(briefing), cols
     ctx.field_check = field_check(ctx)
     ctx.driver_cands = _candidates(kind, market, main_cols, briefing)
     review = kind == "week-review"
@@ -393,7 +441,9 @@ def compose(day, slot, items, briefing, model=None, log=print, deadline=None, bu
         big = "이번 주 가장 큰 일정" if wkey == (0, "am") else "다음 주 가장 큰 일정"
         schema = PREVIEW_SCHEMA.format(title_rule=f"{'이번' if wkey == (0, 'am') else '다음'} 주의 가장 큰 일정 · 갈림길 (30자 안팎). 날짜 · 앞머리 · 줄표(—)는 쓰지 않는다",
                                        big=big, when_word="이번 주")
-        drivers_rule = "미리 보기: drivers는 '이번 주 볼 것'이다. 일정의 요일 · 한국 시각은 아래 일정 표에 적힌 대로만 쓴다."
+        drivers_rule = ("미리 보기: drivers는 '이번 주 볼 것'이다. 일정의 요일 · 한국 시각은 아래 일정 표에 적힌 대로만 쓴다. "
+                        "일정은 요일 · 한국 시각 · 이름으로만 쓴다. 지난번 발표 값 · 예상치 · 컨센서스 숫자는 묶음에 없으므로 쓰지 않는다 "
+                        "(방송 요약 · 아는 지식에서 가져와 채우지도 않는다. 이번 주에 나간 시황 글에 이미 실린 숫자를 그 의견과 함께 옮기는 것은 된다).")
         if market == "KR":
             drivers_rule += " 한국 일정이 있으면 그것을 앞에 둔다. 미국 일정은 한국장에 영향을 줄 것만 짧게 (미국 미리 보기와 같은 글이 되지 않게)."
         sched = _schedule_lines(briefing, market)
