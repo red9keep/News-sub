@@ -81,10 +81,10 @@ def column_keys(day, slot):
         return [k(n, "pm") for n in (5, 4, 3, 2, 1)], [k(0, "am")]
     if (wd, slot) == (6, "am"):    # 일 미국 돌아보기: 화 ~ 토 아침 편 (월 ~ 금 미국장)
         return [k(n, "am") for n in (5, 4, 3, 2, 1)], []
-    if (wd, slot) == (6, "pm"):    # 일 한국 미리 보기: 금 저녁 편 · 토 한국 돌아보기 · 일 미국 돌아보기
-        return [k(2, "pm"), k(1, "pm")], [k(0, "am")]
-    if (wd, slot) == (0, "am"):    # 월 미국 미리 보기: 토 아침 편(금요일 미국장) · 일 미국 돌아보기
-        return [k(2, "am"), k(1, "am")], []
+    if (wd, slot) == (6, "pm"):    # 일 한국 미리 보기: 목 · 금 저녁 편(views, 70절 Q66) · 토 한국 돌아보기 · 일 미국 돌아보기
+        return [k(3, "pm"), k(2, "pm"), k(1, "pm")], [k(0, "am")]
+    if (wd, slot) == (0, "am"):    # 월 미국 미리 보기: 금 · 토 아침 편(목 · 금 미국장) · 일 미국 돌아보기
+        return [k(3, "am"), k(2, "am"), k(1, "am")], []
     return [], []
 
 
@@ -142,6 +142,8 @@ def field_check(ctx):
     words, cols = getattr(ctx, "sched_words", None), getattr(ctx, "cols_text", "")
     pair_src = ctx.material + "\n" + _bundle_pairs(json.loads(getattr(ctx, "briefing_json", "") or "{}"))   # Q72 대조 재료: 방송 · 시황 글 + 묶음 이름별 등락
 
+    col_sents = getattr(ctx, "col_sents", [])
+
     def check(s, _ctx):
         before = weekly.field_n
         p = c.field_number_problem(s, weekly)
@@ -150,6 +152,7 @@ def field_check(ctx):
             p = None
         p = p or (schedule_number_problem(s, words, cols) if words else None)
         p = p or pair_number_problem(s, pair_src) or crowded_problem(s) or paren_problem(s)
+        p = p or (None if _ctx == "nocopy" else copy_problem(s, col_sents))
         return p or (foreign_total_problem(s) if getattr(ctx, "foreign_pending", False) else None)
     return check
 
@@ -342,7 +345,7 @@ banner (글 맨 위 그림에 얹는 짧은 글자. title을 짧게 줄인 말�
 변수 후보:
 {cands}
 
-{extra}주간 데이터 (블로그 묶음):
+{extra}{fields}주간 데이터 (블로그 묶음):
 {bundle}
 
 이번 주에 나간 시황 글 (사실 · 숫자 · 말한 사람은 이 글들과 주간 데이터 · 방송 요약에 있는 것만 쓴다):
@@ -364,7 +367,15 @@ REVIEW_SCHEMA = """{{
   ],
   "day_notes": {{"YYYY-MM-DD": "장이 열린 날마다 그날 지수를 움직인 까닭 한 문장 (50자 안팎, '-습니다'체, 강조 표시 없이). 날짜는 week.days 의 date 그대로"}},
   "takeaway": "한 주 업종 · 종목 흐름의 뜻 한 문장 ('-습니다'체). 숫자 없이, 혼자 읽히게 ('이는 · 이처럼 · 결국'으로 시작하지 않는다). 강조 표시는 넣지 않는다",
-  "sectors": [{{"name": "업종 이름 (주간 데이터 week.sectors에 적힌 그대로)", "check": "다음 주에 볼 것 한 구절 (20자 안)"}}],{tail}
+  "sectors": [{{"name": "업종 이름 (주간 데이터 week.sectors에 적힌 그대로)", "check": "다음 주에 볼 것 한 구절 (20자 안)"}}],
+  "thoughts": [{{"when": "의견이 실린 장 날짜 — 아래 'when 값' 가운데 하나를 글자 그대로",
+                 "said": "그 시황 글에 실린 전문가 의견 1~2문장 (누가 · 무엇을, 말한 사람 표기는 그 글 그대로). 글에 없던 의견을 만들지 않는다",
+                 "target": "의견이 가리킨 지수 · 업종 · 종목 이름 하나 (주간 데이터 week.indices · week.sectors · week.movers 의 name 그대로, 없으면 빈 글)",
+                 "dir": "의견이 본 방향 up | down | none",
+                 "verdict": "맞음 | 빗나감 | 지켜볼 일 (한 주 숫자로 판정이 안 되거나 기한이 남은 의견은 지켜볼 일)",
+                 "line": "한 줄 결론 (30자 안, '-습니다'체)",
+                 "result": "풀이 2~3문장, 주간 데이터 숫자로 ('-습니다'체)"}}],
+  "records_notes": {{"기록 url": "아래 '기록' 줄마다 한 주 동안 어떻게 움직였는지 1~2문장 ('-습니다'체, 그 줄의 note를 풀어서)"}},{tail}
   "banner": {{"titles": [["첫 줄", "2번째 줄"], ["첫 줄", "2번째 줄"]], "keys": ["무엇 + 방향 낱말", "…"]}},
   "tickers": ["본문에 이름이 나온 종목의 티커 (재료에 적힌 그대로)"],
   "sources": [근거로 쓴 방송 영상 번호 (숫자, 없으면 빈 배열)]
@@ -383,10 +394,20 @@ PREVIEW_SCHEMA = """{{
       "heading": "{when_word} 볼 것 (15자 안)",
       "body": "한 문단 3문장 (많아도 4): ① 무슨 일정이 언제 (요일 · 한국 시각, 일정 표에 적힌 대로) ② 왜 중요한가, 지난주 흐름과 이어서 ③ 엇갈리는 시각 또는 확인할 것. 강조 표시를 넣는다"}}
   ],
+  "watch": [{{"sector": "업종 이름 (week.sectors 의 name 글자 그대로)", "event": "일정 표 가운데 하나 ('요일 시각 이름', 예: '화 09:00 수출입 동향')",
+              "why": "그 일정에 그 업종의 무엇이 나오는지 1~2문장 (대표 종목 이름 가능). 오른다 · 내린다 · 주목 · 유망은 쓰지 않는다. 일정 숫자(지난번 값 · 예상치)는 쓰지 않는다"}}],
+  "views": [{{"when": "의견이 실린 장 날짜 — 아래 'when 값' 가운데 하나를 글자 그대로", "said": "그 시황 글에 실린, 앞으로를 본 전문가 의견 1~2문장 (말한 사람 표기는 그 글 그대로)",
+              "check": "이번 주에 그 의견을 확인할 숫자 · 일정 한 문장 ('-습니다'체)"}}],
+  "carry": {{"when 값": "아래 '지난 돌아보기에서 넘어온 질문' 마다 이번 주 확인할 것 한 문장 ('-습니다'체)"}},
+  "records_notes": {{"기록 url": "아래 '기록' 줄마다 어디서 출발하는지 1~2문장 ('-습니다'체)"}},{earnings}
   "banner": {{"titles": [["첫 줄", "2번째 줄"], ["첫 줄", "2번째 줄"]], "keys": ["무엇 + 방향 낱말", "…"]}},
   "tickers": ["본문에 이름이 나온 종목의 티커 (재료에 적힌 그대로)"],
   "sources": [근거로 쓴 방송 영상 번호 (숫자, 없으면 빈 배열)]
 }}"""
+
+
+EARNINGS_SCHEMA = """
+  "earnings_note": "미국 편: 주간 데이터 earnings.items 가 비었을 때만 한 문장 ('이번 주에는 … 없습니다. … earnings.after'), 있으면 빈 글","""
 
 
 def _span(b):
@@ -484,6 +505,261 @@ def _candidates(kind, market, main_cols, b):
     return out
 
 
+# ---------- 69절 ② ③ 칸: thoughts · records_notes · watch · views · carry · earnings_note ----------
+
+def when_of(key):
+    """시황 글 키 → 그 글이 다룬 장 날짜 '11.23 월' (한국 저녁 편 = 그날, 미국 아침 편 = 전날 미국장)."""
+    d = _d(key[:10]) - timedelta(days=1 if key.endswith("am") else 0)
+    return f"{d.month}.{d.day} {WEEKDAY[d.weekday()]}"
+
+
+def _weekday_whens(cols):
+    """평일 시황 글(주간 글 빼고)만 → {when: 키}."""
+    return {when_of(k): k for k, d in cols if not d.get("kind")}
+
+
+def _prev_preview(day, slot):
+    """돌아보기가 먼저 판정할 지난 미리 보기 키 (한국 토 pm ← 지난 일 pm, 미국 일 am ← 지난 월 am)."""
+    d = _d(day)
+    return f"{d - timedelta(days=6):%Y-%m-%d}-{slot}"
+
+
+def _forecast_lines(b, open_only):
+    """records.forecasts → [(url, 설명 줄)] — 국면 note 가 있는 줄만 (12-09 전 묶음은 null → 뺌, 69절)."""
+    out = []
+    for x in (b.get("records") or {}).get("forecasts") or []:
+        if open_only and not x.get("open"):
+            continue
+        parts = []
+        for k in ("start", "end", "closed"):
+            v = x.get(k) or {}
+            if v.get("note") or v.get("state") or v.get("result"):
+                parts.append(f"{k}: {v.get('day') or ''} {v.get('state') or v.get('result') or ''} — {v.get('note') or ''}".strip())
+        if x.get("url") and parts:
+            out.append((x["url"], f"- {x['url']} | {x.get('label') or ''} | " + " / ".join(parts)))
+    return out
+
+
+def fields_material(kind, market, day, slot, main_cols, b, log=print):
+    """② ③ 칸 재료 프롬프트 글 + 검사에 쓸 허용 값. → (글, 허용 dict)"""
+    allow = {"forecasts": {}, "whens": {}, "carry": {}, "prev_views": []}
+    out = []
+    if kind == "week-review":
+        allow["whens"] = _weekday_whens(main_cols)
+        prev = load_columns([_prev_preview(day, slot)], log)
+        views = [v for _, d in prev for v in d.get("views") or [] if isinstance(v, dict)]
+        allow["prev_views"] = views
+        out.append("when 값 (thoughts.when 은 이 가운데 하나, 그 날짜 시황 글에 실린 의견만): "
+                   + (" · ".join(f"{w} = {_label(k)}" for w, k in allow["whens"].items()) or "(없음 → thoughts 는 빈 배열)"))
+        if views:
+            out.append("지난 미리 보기의 views (thoughts 에서 이것부터 판정한다, when 그대로):\n"
+                       + "\n".join(f"- {v.get('when')} | {v.get('said')} | 확인할 것: {v.get('check')}" for v in views))
+        fl = _forecast_lines(b, open_only=False)
+    else:
+        week_cols = [(k, d) for k, d in main_cols if not d.get("kind")]
+        allow["whens"] = _weekday_whens(week_cols)
+        out.append("when 값 (views.when 은 이 가운데 하나, 그 날짜 시황 글에 실린 앞으로를 본 의견만): "
+                   + (" · ".join(f"{w} = {_label(k)}" for w, k in allow["whens"].items()) or "(없음 → views 는 빈 배열)"))
+        review = [d for k, d in main_cols if d.get("kind") == "week-review" and k[:10] == f"{_d(day) - timedelta(days=1):%Y-%m-%d}"]
+        carry = {t.get("when"): t for d in review for t in d.get("thoughts") or [] if isinstance(t, dict) and t.get("verdict") == "지켜볼 일"}
+        allow["carry"] = carry
+        out.append("지난 돌아보기에서 넘어온 질문 (carry 의 키 = when 그대로): "
+                   + ("\n" + "\n".join(f"- {w} | {t.get('said')} | {t.get('line')}" for w, t in carry.items()) if carry else "(없음 → carry 는 빈 객체)"))
+        out.append("watch 업종 이름 (week.sectors): " + (" · ".join(str(x.get("name")) for x in (b.get("week") or {}).get("sectors") or []) or "(없음 → watch 는 빈 배열)"))
+        fl = _forecast_lines(b, open_only=True)
+    allow["forecasts"] = dict(fl)
+    out.append("기록 (records_notes 의 키 = url 그대로, 이 줄들만): " + ("\n" + "\n".join(t for _, t in fl) if fl else "(없음 → records_notes 는 빈 객체)"))
+    return "\n\n".join(out) + "\n\n", allow
+
+
+_WATCH_BAN = re.compile(r"오를|오른다|올라|내릴|내린다|상승|하락|주목|유망|기대주|수혜")
+
+
+def _field_text(x, ctx, what, log, nocopy=True, max_sent=3):
+    """한두 문장 칸 검사 (day_notes 와 같은 길): 걸리면 None, 아니면 표기를 다듬은 글."""
+    import commentary as c
+    x = c.plain(c._clean(x))
+    sents = [c.unmark(y).strip() for y in c.sentences(x)][:max_sent]
+    if not sents:
+        return None
+    for y in sents:
+        y2 = c.famous_walk(y)
+        p = c.sentence_problems(y2, ctx, False, c.STORY_FORBIDDEN)
+        f = ctx.field_check(y2, "nocopy" if nocopy else ctx)
+        if f:
+            p.append(f)
+        if not c.POLITE_END.search(y2):
+            p.append("'-습니다'체가 아님")
+        p += c.speaker_problems(y2, ctx)[0]
+        p = [z for z in p if not z.startswith(c.SOFT)]
+        if p:
+            log(f"    {what} 뺌 ({' · '.join(p)}):", y)
+            return None
+    nums = []
+    t = c.famous_titled(c.num_fix(c.unsign(" ".join(c.famous_walk(y) for y in sents)), nums))
+    c.num_log(nums, log)
+    return t
+
+
+def _target_move(b, target):
+    """thoughts.target → (한 주 등락, 작은 움직임 기준). 못 찾으면 None (70절 Q69)."""
+    w = b.get("week") or {}
+    t = str(target or "").strip()
+    if not t:
+        return None
+    for key, small in (("indices", 0.3), ("sectors", 0.3), ("movers", 1.0)):
+        for x in w.get(key) or []:
+            if t in (str(x.get("name") or ""), str(x.get("ticker") or "")) and isinstance(x.get("chg_pct"), (int, float)):
+                return x["chg_pct"], small
+    return None
+
+
+def thoughts_out(raw, ctx, b, allow, log=print):
+    """69절 thoughts. 판정은 한 주 등락과 맞대어 거른다 (70절 Q69): 맞음 · 빗나감이 숫자와 어긋나면 그 줄을 뺀다."""
+    out = []
+    for t in ((raw or {}).get("thoughts") or [])[:4]:
+        if not isinstance(t, dict):
+            continue
+        when, verdict = str(t.get("when") or "").strip(), str(t.get("verdict") or "").strip()
+        if when not in allow["whens"]:
+            log(f"  thoughts 뺌: when '{when}' 이 그 주 시황 글 날짜가 아님")
+            continue
+        if verdict not in ("맞음", "빗나감", "지켜볼 일"):
+            log(f"  thoughts {when} 뺌: verdict '{verdict}'")
+            continue
+        if verdict != "지켜볼 일":   # 기한이 남은 의견 등 '지켜볼 일'은 AI 판정을 따른다
+            mv, d = _target_move(b, t.get("target")), str(t.get("dir") or "")
+            if mv is None or d not in ("up", "down") or abs(mv[0]) < mv[1]:
+                log(f"  thoughts {when} 뺌: '{verdict}' 인데 숫자로 판정 안 됨 (target {t.get('target')!r} · dir {d} · {mv})")
+                continue
+            code = "맞음" if (mv[0] > 0) == (d == "up") else "빗나감"
+            if code != verdict:
+                log(f"  thoughts {when} 뺌: AI '{verdict}' ≠ 숫자 '{code}' ({t.get('target')} {mv[0]:+.2f}%)")
+                continue
+        said = _field_text(t.get("said"), ctx, f"thoughts {when} said", log, nocopy=True, max_sent=2)
+        line = _field_text(t.get("line"), ctx, f"thoughts {when} line", log, nocopy=True, max_sent=1)
+        result = _field_text(t.get("result"), ctx, f"thoughts {when} result", log, nocopy=False, max_sent=3)
+        if not (said and line and result):
+            continue
+        out.append({"when": when, "said": said, "verdict": verdict, "line": line, "result": result})
+    log(f"  thoughts {len(out)}개" + ("" if out else " (빈 배열 → 블로그가 구획을 숨김)"))
+    return out
+
+
+def records_notes_out(raw, ctx, allow, log=print):
+    notes = (raw or {}).get("records_notes")
+    out = {}
+    if not isinstance(notes, dict):
+        return out
+    for url, x in notes.items():
+        if url not in allow["forecasts"]:
+            log(f"  records_notes 뺌: 묶음에 없는 url {url}")
+            continue
+        t = _field_text(x, ctx, "records_notes", log, nocopy=True, max_sent=2)
+        if t:
+            out[url] = t
+    log(f"  records_notes {len(out)}/{len(allow['forecasts'])}개")
+    return out
+
+
+def watch_out(raw, ctx, b, log=print):
+    sectors = {str(x.get("name") or "") for x in (b.get("week") or {}).get("sectors") or []}
+    whats = [str(x.get("what") or "") for x in (b.get("next_week") or {}).get("items") or []]
+    out = []
+    for x in ((raw or {}).get("watch") or [])[:3]:
+        if not isinstance(x, dict):
+            continue
+        sec, ev = str(x.get("sector") or "").strip(), " ".join(str(x.get("event") or "").split())
+        if sec not in sectors:
+            log(f"  watch 뺌: 업종 '{sec}' 이 week.sectors 에 없음")
+            continue
+        if not any(w and w in ev for w in whats):
+            log(f"  watch 뺌: 일정 '{ev}' 이 next_week.items 에 없음")
+            continue
+        if _WATCH_BAN.search(str(x.get("why") or "")):
+            log(f"  watch {sec} 뺌: 방향 · 권유 말 '{_WATCH_BAN.search(str(x.get('why'))).group()}'")
+            continue
+        why = _field_text(x.get("why"), ctx, f"watch {sec}", log, nocopy=False, max_sent=2)
+        if why:
+            out.append({"sector": sec, "event": ev, "why": why})
+    log(f"  watch {len(out)}개")
+    return out
+
+
+def views_out(raw, ctx, allow, log=print):
+    out = []
+    for v in ((raw or {}).get("views") or [])[:3]:
+        if not isinstance(v, dict):
+            continue
+        when = str(v.get("when") or "").strip()
+        if when not in allow["whens"]:
+            log(f"  views 뺌: when '{when}' 이 목 · 금 시황 글 날짜가 아님")
+            continue
+        said = _field_text(v.get("said"), ctx, f"views {when} said", log, nocopy=True, max_sent=2)
+        check = _field_text(v.get("check"), ctx, f"views {when} check", log, nocopy=False, max_sent=1)
+        if said and check:
+            out.append({"when": when, "said": said, "check": check})
+    log(f"  views {len(out)}개")
+    return out
+
+
+def carry_out(raw, ctx, allow, log=print):
+    c_ = (raw or {}).get("carry")
+    out = {}
+    if not isinstance(c_, dict):
+        return out
+    for when, x in c_.items():
+        if when not in allow["carry"]:
+            log(f"  carry 뺌: '{when}' 은 지난 돌아보기의 '지켜볼 일' 이 아님")
+            continue
+        t = _field_text(x, ctx, f"carry {when}", log, nocopy=False, max_sent=1)
+        if t:
+            out[when] = t
+    log(f"  carry {len(out)}/{len(allow['carry'])}개")
+    return out
+
+
+def earnings_note_out(raw, ctx, b, log=print):
+    """미국 미리 보기: earnings.items 가 비었을 때만 한 문장 (있으면 블로그가 표로 그림)."""
+    if (b.get("earnings") or {}).get("items"):
+        return ""
+    return _field_text((raw or {}).get("earnings_note"), ctx, "earnings_note", log, nocopy=False, max_sent=1) or ""
+
+
+# 70절: 평일 시황 글 문장을 옮기지 않는다 · 미리 보기 drivers 에 일정이 빠짐없이
+def copy_problem(s, col_sents):
+    from difflib import SequenceMatcher
+    if len(s) < 25:
+        return None
+    for x in col_sents:
+        m = SequenceMatcher(None, s, x)
+        if m.real_quick_ratio() >= 0.8 and m.quick_ratio() >= 0.8 and m.ratio() >= 0.8:
+            return "평일 시황 글 문장을 거의 그대로 옮김 — 한 주를 합쳐 새로 쓴다 (69절)"
+    return None
+
+
+def schedule_cover(ctx, b):
+    """미리 보기 drivers 에 next_week 일정이 빠졌으면 마지막 문단 끝 문장에 [고쳐 보기만] 으로 단다 (story_problems 자리)."""
+    import commentary as c
+    items = [x for x in _schedule_lines(b, ctx.market)]
+
+    def check(out):
+        text = " ".join(c.unmark(d["body"]) for d in out["drivers"]) + " " + c.unmark(out.get("overview", ""))
+        miss = []
+        for x in items:
+            words = [t for t in re.split(r"[\s()·~,/]+", x["what"]) if len(t) >= 2 and not re.search(r"\d", t) and t not in _SCHED_STOP]
+            alias = [a for t in words for k, v in _SCHED_ALIAS.items() if k in t for a in v]
+            if words and not any(w in text for w in words + alias):
+                miss.append(x["text"].split(" [")[0])
+        if not miss or not out["drivers"]:
+            return []
+        last = c.sentences(out["drivers"][-1]["body"])
+        if not last:
+            return []
+        return [(last[-1], False, [f"{c.SOFT}일정이 빠짐: {' · '.join(miss)} — 이번 주 볼 것 문단에 요일 · 한국 시각 · 이름으로 한 문장씩 넣는다 (69절: 일정을 빠짐없이)"])]
+    return check
+
+
 # ---------- 쓰기 ----------
 
 def compose(day, slot, items, briefing, model=None, log=print, deadline=None, budget=None):
@@ -550,6 +826,8 @@ def compose(day, slot, items, briefing, model=None, log=print, deadline=None, bu
     if kind == "week-preview":   # 73절: 일정 이름 곁 숫자 검사 (평일 글에 이미 있는 숫자는 통과)
         ctx.sched_words, ctx.cols_text = schedule_words(briefing), cols
     ctx.foreign_pending = bool((briefing.get("week") or {}).get("foreign_pending")) and market == "KR"
+    ctx.col_sents = [c.unmark(x) for k, d in main_cols if not d.get("kind")
+                     for x in c.sentences(" ".join([d.get("overview", "")] + [y.get("body", "") for y in d.get("drivers") or []]))]
     ctx.field_check = field_check(ctx)
     ctx.driver_cands = _candidates(kind, market, main_cols, briefing)
     review = kind == "week-review"
@@ -572,7 +850,7 @@ def compose(day, slot, items, briefing, model=None, log=print, deadline=None, bu
         extra = ""
     else:
         big = "이번 주 가장 큰 일정" if wkey == (0, "am") else "다음 주 가장 큰 일정"
-        schema = PREVIEW_SCHEMA.format(title_rule=f"{'이번' if wkey == (0, 'am') else '다음'} 주의 가장 큰 일정 · 갈림길 (30자 안팎). 날짜 · 앞머리 · 줄표(—)는 쓰지 않는다",
+        schema = PREVIEW_SCHEMA.format(earnings=(EARNINGS_SCHEMA if market == "US" else ""), title_rule=f"{'이번' if wkey == (0, 'am') else '다음'} 주의 가장 큰 일정 · 갈림길 (30자 안팎). 날짜 · 앞머리 · 줄표(—)는 쓰지 않는다",
                                        big=big, when_word="이번 주")
         drivers_rule = ("미리 보기: drivers는 '이번 주 볼 것'이다. 일정의 요일 · 한국 시각은 아래 일정 표에 적힌 대로만 쓴다. "
                         "일정은 요일 · 한국 시각 · 이름으로만 쓴다. 지난번 발표 값 · 예상치 · 컨센서스 숫자는 묶음에 없으므로 쓰지 않는다 "
@@ -582,6 +860,9 @@ def compose(day, slot, items, briefing, model=None, log=print, deadline=None, bu
         sched = _schedule_lines(briefing, market)
         extra = "일정 표 (블로그 묶음 next_week, 한국 시각):\n" + ("\n".join(f"- {x['text']}" for x in sched) or "(없음)") + "\n\n"
     common = dict(numbers_rule="")
+    fields, allow = fields_material(kind, market, day, slot, main_cols, briefing, log)   # 69절 ② ③ 칸 재료
+    if not review:
+        ctx.doc_check = schedule_cover(ctx, briefing)   # 70절: 이번 주 볼 것에 일정 빠짐없이
     prompt = WEEK_PROMPT.format(
         what=what, span=_span(briefing), question=question, reader=reader,
         len_more=" · tail 본문 · takeaway" if tail else (" · takeaway" if review else ""), schema=schema,
@@ -590,7 +871,7 @@ def compose(day, slot, items, briefing, model=None, log=print, deadline=None, bu
         drivers_rule=drivers_rule, tail_mark=" · tail.body" if tail else "",
         rules=c.STORY_RULES.format(**common), numbers_rule=_numbers_rule(briefing, kind, market),
         cands="\n".join(x["text"] for x in ctx.driver_cands) or "(없음 → 재료에서 직접 고른다, cand는 0)",
-        extra=extra, bundle=bundle, columns=cols, n=len(items),
+        extra=extra, fields=fields, bundle=bundle, columns=cols, n=len(items),
         span_b="" if not items else ", 이 편 시간대에 받은 것", material=broadcast or "(없음)")
     log(f"입력 {len(prompt):,}자 (주간 묶음 {len(bundle):,} · 시황 글 {len(cols):,} · 방송 {len(broadcast):,})")   # 58절 Q48
     out, raw, keys, m = c.story_write(ctx, prompt, model, log, deadline, budget)
@@ -600,8 +881,16 @@ def compose(day, slot, items, briefing, model=None, log=print, deadline=None, bu
     if review:   # 69절 새 칸 (77절 ①): drivers[].chart · day_notes
         charts_out(doc, out, raw, briefing, market, log)
         doc["day_notes"] = day_notes_out(raw, ctx, briefing, log)
+        doc["thoughts"] = thoughts_out(raw, ctx, briefing, allow, log)   # ②
+        doc["records_notes"] = records_notes_out(raw, ctx, allow, log)
     if not review:
         doc.update(takeaway="", sectors=[])
+        doc["watch"] = watch_out(raw, ctx, briefing, log)   # ③
+        doc["views"] = views_out(raw, ctx, allow, log)
+        doc["carry"] = carry_out(raw, ctx, allow, log)
+        doc["records_notes"] = records_notes_out(raw, ctx, allow, log)
+        if market == "US":
+            doc["earnings_note"] = earnings_note_out(raw, ctx, briefing, log)
     return doc
 
 
@@ -913,10 +1202,25 @@ def markdown(doc):
             out += ["| 업종 | 주간 등락 (chg_pct) | 다음 주에 볼 것 |", "|---|---|---|"]
             out += [f"| {x['name']} | {x['chg_pct']:+.2f} | {x['check']} |" for x in doc["sectors"]]
             out.append("")
+    for x in doc.get("thoughts") or []:   # 69절 ② ③
+        out += [f"- **[{x['verdict']}] {x['when']}** {x['said']}", f"  - {x['line']} — {x['result']}"]
+    if doc.get("thoughts"):
+        out[-2 * len(doc["thoughts"]):-2 * len(doc["thoughts"])] = ["## 이번 주 전문가 의견, 맞았을까 (thoughts)", ""]
+        out.append("")
+    if doc.get("watch"):
+        out += ["## 이번 주 일정과 닿는 업종 (watch)", ""] + [f"- {x['sector']} · {x['event']}: {x['why']}" for x in doc["watch"]] + [""]
+    if doc.get("views"):
+        out += ["## 전문가들이 본 이번 주 (views)", ""] + [f"- {x['when']} {x['said']} → 확인: {x['check']}" for x in doc["views"]] + [""]
+    if doc.get("carry"):
+        out += ["## 지난주에서 넘어온 질문 (carry)", ""] + [f"- {k}: {v}" for k, v in doc["carry"].items()] + [""]
+    if doc.get("records_notes"):
+        out += ["## Newfact 기록 (records_notes)", ""] + [f"- {k}: {v}" for k, v in doc["records_notes"].items()] + [""]
+    if doc.get("earnings_note"):
+        out += ["## 실적 발표 예정 (earnings_note)", "", doc["earnings_note"], ""]
     t = doc.get("tail") or {}
     if t:
         out += [f"## {t['heading']}", "", t["body"], ""]
-    size = (len(c.unmark(doc["overview"])) + sum(len(c.unmark(d["body"])) for d in doc["drivers"])
+    size =(len(c.unmark(doc["overview"])) + sum(len(c.unmark(d["body"])) for d in doc["drivers"])
             + len(doc.get("takeaway") or ""))
     out += [f"글 길이: {size}자" + (f" (+ tail {len(c.unmark(t['body']))}자)" if t else ""),
             f"종목: {' · '.join(doc['tickers'])}", f"모델: {doc['model']} · 요청 수: {doc.get('calls')}"]

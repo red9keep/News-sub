@@ -1895,7 +1895,7 @@ def story_problems(out, ctx):
 
         if p:
             found.append((mark, title, p))
-    return found + length_problems(out, ctx)
+    return found + length_problems(out, ctx) + (ctx.doc_check(out) if getattr(ctx, "doc_check", None) else [])   # 주간 미리 보기: 일정 빠짐 (weekly.py)
 
 
 def length_problems(out, ctx=None):
