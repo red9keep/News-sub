@@ -140,6 +140,7 @@ def field_check(ctx):
     weekly, days, _ = ctx.week_views
     index_names = {str(x.get("name") or "") for x in weekly.briefing["close"]["indices"]}
     words, cols = getattr(ctx, "sched_words", None), getattr(ctx, "cols_text", "")
+    pair_src = ctx.material + "\n" + _bundle_pairs(json.loads(getattr(ctx, "briefing_json", "") or "{}"))   # Q72 대조 재료: 방송 · 시황 글 + 묶음 이름별 등락
 
     def check(s, _ctx):
         before = weekly.field_n
@@ -148,8 +149,73 @@ def field_check(ctx):
         if p and any(n and n in p for n in index_names) and any(c.field_number_problem(s, v) is None for v in days):
             p = None
         p = p or (schedule_number_problem(s, words, cols) if words else None)
+        p = p or pair_number_problem(s, pair_src) or crowded_problem(s)
         return p or (foreign_total_problem(s) if getattr(ctx, "foreign_pending", False) else None)
     return check
+
+
+# 77절 Q72: 이름 + 등락 % 는 재료에 그 이름과 그 숫자가 가까이 함께 있어야 한다
+# ('주말 엔비디아가 9% 하락' — 9는 재료 어딘가에 있어 숫자 대조를 지났지만 엔비디아 곁에는 없었음)
+_PAIR = re.compile(r"(?<![\d.,])(\d+(?:\.\d+)?)\s*%\s*(?:가까이|넘게|안팎|이상|대)?\s*(?:하락|급락|상승|급등|내|올|떨어|뛰|밀|빠지|오르)")
+_PAIR_WORD = re.compile(r"[가-힣A-Za-z&]{2,15}")
+_PAIR_TAIL = re.compile(r"(?:가|이|는|은|도|의|와|과)$")
+_PAIR_SKIP = {"주간", "이번", "지난", "주말", "금요일", "하루", "전날", "전주", "모두", "각각", "업종", "지수", "종목", "주가", "연속",
+              "거래일", "급락", "하락", "상승", "급등", "한때", "장중"}
+_PCT = re.compile(r"(?<![\d.,])(\d+(?:\.\d+)?)\s*%")
+
+
+def _bundle_pairs(b):
+    """묶음에서 이름 · 등락률이 함께 있는 칸 → 한 줄씩 '엔비디아 -5.54% 1.84% …' (일별 값 포함)"""
+    out = []
+
+    def walk(o):
+        if isinstance(o, dict):
+            if o.get("name") and any(isinstance(o.get(k), (int, float)) for k in ("chg_pct", "chg_week")):
+                vals = [o.get(k) for k in ("chg_pct", "chg_week")] + [d.get("chg_pct") for d in o.get("daily") or [] if isinstance(d, dict)]
+                out.append(f"{o['name']} " + " ".join(f"{abs(v)}%" for v in vals if isinstance(v, (int, float))))
+            for v in o.values():
+                walk(v)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v)
+    walk(b)
+    return "\n".join(out)
+
+
+def pair_number_problem(s, material):
+    for m in _PAIR.finditer(s):
+        v = float(m.group(1))
+        names = []
+        for w in _PAIR_WORD.findall(s[max(0, m.start() - 25):m.start()]):
+            w2 = _PAIR_TAIL.sub("", w) if len(w) > 2 else w
+            for x in (w, w2):
+                if x not in _PAIR_SKIP and x in material and x not in names:
+                    names.append(x)
+        if not names:   # 재료에 없는 이름이면 다른 검사(말한 사람 · 숫자)가 본다
+            continue
+        ok = False
+        for name in names:
+            for line in (l for l in material.split("\n") if name in l):
+                i = line.index(name)
+                near = line[max(0, i - 40):i + len(name) + 80]
+                if any(abs(float(x) - v) <= max(0.051, v * 0.01) for x in _PCT.findall(near)):
+                    ok = True
+        if not ok:
+            return f"재료에 없는 숫자 — {names[-1]} 곁의 {m.group(1)}%는 재료에서 그 이름과 함께 나오지 않는다 (다른 기간 · 다른 종목 값일 수 있음)"
+    return None
+
+
+# 77절 Q76: 한 문장에 숫자가 너무 많으면 나눈다 (날짜 · 요일 · 시각 숫자는 세지 않는다)
+_COUNT_NUM = re.compile(r"(?<![\d.,])\d+(?:[.,]\d+)*(?!\s*(?:월|일|년|시|분기|:\d|\d))")
+MAX_SENTENCE_NUMS = 4
+
+
+def crowded_problem(s):
+    import commentary as c
+    n = len(_COUNT_NUM.findall(re.sub(r"S&P\s*500|러셀\s*2000|나스닥\s*100|코스닥\s*150|코스피\s*200", "", s)))
+    if n > MAX_SENTENCE_NUMS:
+        return f"{c.SOFT}한 문장에 숫자 {n}개 — 3개 안팎으로 줄이거나 문장을 나눈다"
+    return None
 
 
 # 76절: 외국인 값이 빠진 날(foreign_pending)이 있으면 다 찬 한 주로 읽히는 말을 막는다
@@ -255,6 +321,10 @@ banner (글 맨 위 그림에 얹는 짧은 글자. title을 짧게 줄인 말�
 - 숫자 · % · 금액('사흘 연속' · '세 번째' 같은 세는 말도) · 줄표(—)를 넣지 않는다.
 
 {rules}
+- 같은 회사 · 사람 이름은 글 전체에서 한 꼴로 쓴다. 재료마다 표기가 다르면 이번 주에 나간 시황 글의 꼴을 따른다 (회사는 '오픈AI'처럼).
+- 소속이 재료에서 깨져 보이면(뜻이 안 되는 회사 이름) 회사 이름만 쓴다 ('UBS').
+- 한 문장에 숫자는 3개 안팎까지. 더 많으면 문장을 나누거나 덜 중요한 숫자를 뺀다.
+- 일정 시각은 일정 표에 적힌 한국 날짜 · 요일 · 시각 그대로 쓴다 ('다음 날' 같은 말을 붙이지 않는다).
 
 숫자: {numbers_rule}
 
@@ -317,6 +387,9 @@ def _span(b):
     return " · ".join(x for x in (last, nxt) if x) or "(묶음에 기간 없음)"
 
 
+NEXT_DAY = re.compile(r"\s*\(?\s*다음\s*날\s*\)?")
+
+
 def _schedule_lines(b, market):
     """next_week 일정 → 프롬프트 줄. 그 편 시장 일정을 먼저 (한국 미리 보기는 한국 일정이 앞)."""
     items = list((b.get("next_week") or {}).get("items") or [])
@@ -324,12 +397,14 @@ def _schedule_lines(b, market):
     out = []
     for x in items:
         day = str(x.get("day") or "")
+        t = str(x.get("time") or "").strip()
         try:
             dd = _d(day)
+            if NEXT_DAY.search(t):   # 77절 Q75: '04:00 (다음 날)' → 한국 날짜로 하루 넘겨 '12월 10일(목) 04:00'
+                dd, t = dd + timedelta(days=1), NEXT_DAY.sub("", t).strip()
             when = f"{dd.month}월 {dd.day}일({WEEKDAY[dd.weekday()]})"
         except ValueError:
             when = f"{day} {x.get('weekday') or ''}".strip()
-        t = str(x.get("time") or "").strip()
         out.append({"market": str(x.get("market") or "").upper(), "what": str(x.get("what") or "").strip(),
                     "text": f"{when}{' ' + t + ' (한국 시각)' if t else ''} {x.get('what') or ''} [{x.get('market') or '?'}]".strip()})
     return out
@@ -427,10 +502,10 @@ def compose(day, slot, items, briefing, model=None, log=print, deadline=None, bu
     finally:
         c.MAX_MATERIAL_CHARS = keep
     ctx.market = market
-    bundle = json.dumps({k: v for k, v in briefing.items() if k != "links"}, ensure_ascii=False)
-    cols = "\n\n".join(column_text(k, d) for k, d in main_cols + extra_cols) or "(없음)"
+    bundle = summarize.fix_names(json.dumps({k: v for k, v in briefing.items() if k != "links"}, ensure_ascii=False))
+    cols = summarize.fix_names("\n\n".join(column_text(k, d) for k, d in main_cols + extra_cols) or "(없음)")
     # 검사용 재료 = 방송 + 시황 글 (말한 사람 · 숫자 · 날짜 대조), 묶음은 원래 모양
-    broadcast = ctx.material
+    broadcast = summarize.fix_names(ctx.material)   # 77절 Q73 · Q74: 이름 표기 하나로 ('오픈에이아이' → '오픈AI')
     ctx.material = "\n\n".join(x for x in (broadcast, cols) if x)
     ctx.briefing_json = bundle
     ctx.numbers = summarize.source_numbers(ctx.material + "\n" + bundle)

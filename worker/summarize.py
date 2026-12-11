@@ -187,6 +187,17 @@ class SummarizeError(Exception):
     pass
 
 
+# 이름 표기 하나로 (77절 Q73 · Q74): 모델 · 재료마다 다르게 옮긴 회사 · 사람 이름. 왼쪽 → 오른쪽
+NAME_FIX = {"오픈에이아이": "오픈AI", "오픈 AI": "오픈AI", "웰스 마이그레이션": "웰스 매니지먼트",
+            "라프터텐글러": "래퍼 텡글러", "라퍼 텡글러": "래퍼 텡글러", "래퍼텡글러": "래퍼 텡글러", "텐글러": "텡글러"}
+
+
+def fix_names(s):
+    for a, b in NAME_FIX.items():
+        s = s.replace(a, b)
+    return s
+
+
 # 줄 끝 말투 표시: 70자로 자를 때 앞 내용을 줄이고 이것은 남긴다 (11-12 "(발언자 추정"으로 잘린 줄이 나옴)
 LINE_TAGS = re.compile(r"\s*\((?:발언자 추정|발언자 예상|예상)\)$")
 
@@ -334,7 +345,7 @@ def _normalize(raw, ko_channel=None):
         """요약 줄 → (줄, 사실 · 의견). 공백 정리, 마침표 · 줄표 제거, 70자 안, note와 같은 줄 · 중복 제거,
         출처 규칙(_line_kind), 최대 5줄"""
         def clean(x):
-            return " ".join(str(x).split()).replace("—", "·").strip(" .。")
+            return fix_names(" ".join(str(x).split()).replace("—", "·").strip(" .。"))
         out, kinds, note = [], [], clean(note)
         for x in xs if isinstance(xs, list) else []:
             kind = x.get("kind") if isinstance(x, dict) else None
