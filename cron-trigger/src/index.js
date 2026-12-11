@@ -51,6 +51,16 @@ const COMMENTARY = [
   { at: 18 * 60 + 30, slot: "pm" },
 ];
 
+// 12-11 (요청 문서 58 · 77절, 사용자 결정): 주간 시황 (commentary.yml weekly, worker/weekly.py scheduled).
+//   dow = 한국 요일 (0 일 ~ 6 토). 토 07:45 · 08:35 한국 돌아보기 1 · 2차, 토 17:10 일요일 두 편 1차, 일 06:00 빠진 편 2차 + 발행 부르기
+//   COMMENTARY_WEEKLY 변수가 꺼져 있으면 1분 안에 끝난다. 멈출 때는 이 표를 비우고 변수도 끈다
+const WEEKLY = [
+  { dow: 6, at: 7 * 60 + 45 },
+  { dow: 6, at: 8 * 60 + 35 },
+  { dow: 6, at: 17 * 60 + 10 },
+  { dow: 0, at: 6 * 60 },
+];
+
 // 문자열 → [0, 1) 고른 값 (FNV-1a + 섞기). 같은 문자열이면 늘 같은 값
 function rand(key) {
   let h = 0x811c9dc5;
@@ -92,6 +102,8 @@ function hhmm(min) {
 export function commentaryDue(date) {
   const now = Math.floor((date.getTime() + 9 * 3600 * 1000) / 60000);
   const m = ((now % DAY_MIN) + DAY_MIN) % DAY_MIN;
+  const dow = (Math.floor(now / DAY_MIN) + 4) % 7; // 1970-01-01(KST)은 목요일
+  if (WEEKLY.some((w) => w.dow === dow && w.at === m)) return "weekly";
   const hit = COMMENTARY.find((c) => c.at === m);
   return hit ? hit.slot : null;
 }
@@ -119,7 +131,8 @@ export default {
       // 실패해도 같은 분의 수집 실행은 건다 (오류는 로그에만)
       try {
         const inputs = slot === "retry" ? { scheduled: "true", retry: "true" }
-          : slot === "evening" ? { scheduled: "true", evening: "true" } : { scheduled: "true", slot };
+          : slot === "evening" ? { scheduled: "true", evening: "true" }
+          : slot === "weekly" ? { scheduled: "true", weekly: "true" } : { scheduled: "true", slot };
         await dispatch(env.GITHUB_TOKEN, "commentary.yml", inputs);
         console.log(`dispatched commentary.yml (${slot}) at KST ${at}`);
       } catch (e) {
