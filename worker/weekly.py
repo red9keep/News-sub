@@ -825,9 +825,12 @@ def run_one(day, slot, status, dry=False, force=False, log=print, out=print, mod
         doc.update(status="skip", reason=e.args[0], round=rnd)
     if dry:
         md = markdown(doc) if doc["status"] != "skip" else None
-        if md:
-            out(f"\n===== 주간 시황 =====\n{md}\n===== 끝 =====\n")
-        out(json.dumps(doc, ensure_ascii=False, indent=2, default=str))
+        if os.environ.get("DRY_OUT_DIR"):   # 77절: Actions(공개 로그)에서는 글 전문을 찍지 않고 파일로만 → 비공개 News-doc 로 push
+            out(f"dry {key}: status {doc.get('status')} · drivers {len(doc.get('drivers') or [])} · {len(md or ''):,}자 (전문은 파일)")
+        else:
+            if md:
+                out(f"\n===== 주간 시황 =====\n{md}\n===== 끝 =====\n")
+            out(json.dumps(doc, ensure_ascii=False, indent=2, default=str))
         c.dry_files(key, doc, md, log)
         return doc
     c.save(key, doc, log)

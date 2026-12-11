@@ -140,6 +140,8 @@ jobs:
           COMMENTARY_EVENING: ${{ vars.COMMENTARY_EVENING }}
           BRIEFING_DIR: ${{ inputs.briefing_dir }}
           # 77절: dry 글을 artifact로 올리지 않는다 (공개 저장소라 누구나 받음). 글은 웹 설정 > 시험 결과에서 본다
+          # 주간 dry 는 글을 로그에 찍지 않고 이 폴더에 파일로만 → 아래 단계가 비공개 News-doc 에 push (77절 dry 넘기기)
+          DRY_OUT_DIR: ${{ (inputs.dry && inputs.weekly) && format('{0}/dry-out', runner.temp) || '' }}
           # 주간 시황 켜기 (58절). 비우면 꺼짐: 평일 실행 그대로 · 주간 편은 dry · force 손 실행만. 켤 때 cron-trigger 시각도 같이 더한다
           COMMENTARY_WEEKLY: ${{ vars.COMMENTARY_WEEKLY }}
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
@@ -150,3 +152,33 @@ jobs:
           STORAGE_BUCKET: ${{ vars.STORAGE_BUCKET }}
           # 다 쓴 글의 status. 비우면 draft-test (블로그가 발행하지 않는 시험 글). ready로 바꾸는 것은 사용자가 글을 보고 정한다
           COMMENTARY_STATUS: ${{ vars.COMMENTARY_STATUS }}
+
+      # 77절: 주간 dry 글({key}.json · .md)을 비공개 News-doc samples/<주>/dry/ 에 커밋 · push. 공개 저장소 · 로그 · artifact 에는 남지 않는다
+      # 시크릿 NEWS_DOC_TOKEN = News-doc 하나만 Contents 읽기 · 쓰기인 fine-grained 토큰. 없으면 이 단계는 건너뜀
+      - name: 주간 dry 글을 News-doc 에 올리기
+        if: ${{ always() && inputs.dry && inputs.weekly }}
+        env:
+          NEWS_DOC_TOKEN: ${{ secrets.NEWS_DOC_TOKEN }}
+          OUT: ${{ runner.temp }}/dry-out
+          DAY: ${{ inputs.date }}
+          BRIEFING_DIR: ${{ inputs.briefing_dir }}
+        run: |
+          if [ -z "$NEWS_DOC_TOKEN" ]; then echo "NEWS_DOC_TOKEN 없음 → 올리지 않음"; exit 0; fi
+          if ! ls "$OUT"/*.json >/dev/null 2>&1; then echo "dry 파일 없음"; exit 0; fi
+          if [ -n "$BRIEFING_DIR" ]; then
+            week=$(basename "$BRIEFING_DIR")
+          else   # 그 주말 토요일 날짜 (토 pm · 일 am · 일 pm · 월 am 이 한 폴더)
+            week=$(python3 -c "import sys,datetime as d;x=d.date.fromisoformat(sys.argv[1] or str((d.datetime.utcnow()+d.timedelta(hours=9)).date()));print('weekly-'+str(x-d.timedelta(days=(x.weekday()-5)%7)))" "$DAY")
+          fi
+          git clone -q --depth 1 "https://x-access-token:${NEWS_DOC_TOKEN}@github.com/red9keep/News-doc.git" "$RUNNER_TEMP/news-doc"
+          cd "$RUNNER_TEMP/news-doc"
+          mkdir -p "samples/$week/dry"
+          cp "$OUT"/* "samples/$week/dry/"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "samples/$week/dry"
+          if git diff --cached --quiet; then echo "바뀐 것 없음"; exit 0; fi
+          names=$(cd "$OUT" && ls *.json | sed 's/\.json$//' | paste -sd ' ' -)
+          git commit -q -m "[수집기] 주간 dry 글 $week: $names (News-sub ${GITHUB_SHA::7} · run $GITHUB_RUN_ID)"
+          for i in 1 2 3; do git pull -q --rebase && git push -q && break; sleep 5; done
+          echo "News-doc $(git rev-parse --short HEAD) samples/$week/dry: $names"
