@@ -139,8 +139,7 @@ jobs:
           # 64절 Q57 18:00 다시 쓰기 켜기. 비우면 꺼짐: 18:00 실행은 1분 안에 끝남 (dry 시험만 됨)
           COMMENTARY_EVENING: ${{ vars.COMMENTARY_EVENING }}
           BRIEFING_DIR: ${{ inputs.briefing_dir }}
-          # 77절 ①: dry 글을 파일로도 남겨 artifact로 올림 (dry가 아니면 쓰지 않음)
-          DRY_OUT_DIR: ${{ runner.temp }}/dry-out
+          # 77절: dry 글을 artifact로 올리지 않는다 (공개 저장소라 누구나 받음). 글은 웹 설정 > 시험 결과에서 본다
           # 주간 시황 켜기 (58절). 비우면 꺼짐: 평일 실행 그대로 · 주간 편은 dry · force 손 실행만. 켤 때 cron-trigger 시각도 같이 더한다
           COMMENTARY_WEEKLY: ${{ vars.COMMENTARY_WEEKLY }}
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
@@ -151,11 +150,3 @@ jobs:
           STORAGE_BUCKET: ${{ vars.STORAGE_BUCKET }}
           # 다 쓴 글의 status. 비우면 draft-test (블로그가 발행하지 않는 시험 글). ready로 바꾸는 것은 사용자가 글을 보고 정한다
           COMMENTARY_STATUS: ${{ vars.COMMENTARY_STATUS }}
-
-      - name: dry 글 파일 올리기 (77절 ①)
-        if: always() && (inputs.dry || inputs.story)
-        uses: actions/upload-artifact@v4
-        with:
-          name: dry-${{ inputs.date || 'today' }}-${{ inputs.slot }}
-          path: ${{ runner.temp }}/dry-out/
-          if-no-files-found: ignore
