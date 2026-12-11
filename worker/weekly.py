@@ -149,7 +149,7 @@ def field_check(ctx):
         if p and any(n and n in p for n in index_names) and any(c.field_number_problem(s, v) is None for v in days):
             p = None
         p = p or (schedule_number_problem(s, words, cols) if words else None)
-        p = p or pair_number_problem(s, pair_src) or crowded_problem(s)
+        p = p or pair_number_problem(s, pair_src) or crowded_problem(s) or paren_problem(s)
         return p or (foreign_total_problem(s) if getattr(ctx, "foreign_pending", False) else None)
     return check
 
@@ -202,6 +202,17 @@ def pair_number_problem(s, material):
                     ok = True
         if not ok:
             return f"재료에 없는 숫자 — {names[-1]} 곁의 {m.group(1)}%는 재료에서 그 이름과 함께 나오지 않는다 (다른 기간 · 다른 종목 값일 수 있음)"
+    return None
+
+
+# 77절 Q78: 괄호 안 소속 끝에 조사가 붙음 ('마이클 맥키(블룸버그 텔레비전 기자는)')
+_PAREN_JOSA = re.compile(r"\(([^()]{2,40}?)(?:은|는|을|를)\)|\(([^()]{0,40}?(?:기자|CEO|대표|팀장|부장|이사|애널리스트|연구원|센터장|진행자|전략가|본부장|위원))(?:이|가)\)")
+
+
+def paren_problem(s):
+    m = _PAREN_JOSA.search(s)
+    if m:
+        return f"괄호 안 소속 끝에 조사 '{m.group()}' — 조사는 괄호 밖에 둔다 ('이름(소속)은')"
     return None
 
 
@@ -387,6 +398,8 @@ def _span(b):
     return " · ".join(x for x in (last, nxt) if x) or "(묶음에 기간 없음)"
 
 
+US_AFTER = re.compile(r"장\s*마감\s*(?:뒤|후)|after\s*(?:the\s*)?close", re.I)
+US_BEFORE = re.compile(r"장\s*(?:시작|개장)\s*(?:전|앞)|before\s*(?:the\s*)?open", re.I)
 NEXT_DAY = re.compile(r"\s*\(?\s*다음\s*날\s*\)?")
 
 
@@ -402,6 +415,10 @@ def _schedule_lines(b, market):
             dd = _d(day)
             if NEXT_DAY.search(t):   # 77절 Q75: '04:00 (다음 날)' → 한국 날짜로 하루 넘겨 '12월 10일(목) 04:00'
                 dd, t = dd + timedelta(days=1), NEXT_DAY.sub("", t).strip()
+            elif str(x.get("market") or "").upper() == "US" and US_AFTER.search(t):   # 77절 Q77: 미국 날짜 장 마감 뒤 = 한국 다음 날 아침
+                dd, t = dd + timedelta(days=1), "아침"
+            elif str(x.get("market") or "").upper() == "US" and US_BEFORE.search(t):   # 미국 장 시작 전 = 한국 같은 날 밤
+                t = "밤"
             when = f"{dd.month}월 {dd.day}일({WEEKDAY[dd.weekday()]})"
         except ValueError:
             when = f"{day} {x.get('weekday') or ''}".strip()
