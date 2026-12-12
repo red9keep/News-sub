@@ -555,6 +555,8 @@ def compose(day, slot, items, briefing, model=None, log=print, deadline=None, bu
     review = kind == "week-review"
     secs = [float(x["chg_pct"]) for x in (w.get("sectors") or []) if c._pct(x.get("chg_pct"))]
     ctx.shape = {"mode": "week", "rule": "", "min": 2 if len(ctx.driver_cands) >= 2 else 1, "max": 2 if review else 3, "overview": "3문장",
+                 # 69절: 돌아보기 변수 6~7문장 · 1,100~1,400자, 미리 보기 3~4문장 · 800~1,000자 (평일 28절 길이 검사를 그대로 쓰면 줄이라고 고쳐 쓰기만 늘어남, 12-12)
+                 "driver_most": 7 if review else 4, "driver_want": "6~7문장" if review else "3문장", "len_max": 1400 if review else 1000,
                  "table": review and bool(secs)}
     ctx.candidates = []   # 관전 포인트 · 장 시작 줄은 쓰지 않는다 (points는 빈 배열, 일정 표는 블로그가 그림)
     ctx.schedule = [] if wkey != (0, "am") else ctx.schedule   # 월요일은 평일 묶음 calendar 날짜 말 대조 그대로

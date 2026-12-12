@@ -1895,21 +1895,24 @@ def story_problems(out, ctx):
 
         if p:
             found.append((mark, title, p))
-    return found + length_problems(out)
+    return found + length_problems(out, ctx)
 
 
-def length_problems(out):
-    """28절 길이: 한눈에 보기 3문장 · 변수 3문장(많아도 4) · 다 합쳐 800 ~ 1,000자. 넘친 문단만 고쳐 쓰게 (빼지는 않음 → SOFT)."""
-    paras = [("overview", out["overview"], 4)] + [(f"변수 '{d['heading']}'", d["body"], 4) for d in out["drivers"]]
+def length_problems(out, ctx=None):
+    """28절 길이: 한눈에 보기 3문장 · 변수 3문장(많아도 4) · 다 합쳐 800 ~ 1,000자. 넘친 문단만 고쳐 쓰게 (빼지는 않음 → SOFT).
+    주간 편은 ctx.shape 의 문단 · 글 길이를 따른다 (69절: 돌아보기 변수 6~7문장 · 1,100~1,400자)."""
+    shape = getattr(ctx, "shape", None) or {}
+    most_d, want, top = shape.get("driver_most", 4), shape.get("driver_want", "3문장"), shape.get("len_max", STORY_LEN[1])
+    paras = [("overview", out["overview"], 4)] + [(f"변수 '{d['heading']}'", d["body"], most_d) for d in out["drivers"]]
     total = sum(len(unmark(t)) for _, t, _ in paras) + len(out["takeaway"])
     found = []
     for name, t, most in paras:
         n = len(sentences(t))
         if n > most:
-            found.append((t, False, [f"{SOFT}문단이 김: {name} {n}문장 → 3문장으로"]))
-    if total > STORY_LEN[1] + 100 and not found:   # 문장 수는 맞는데 긴 경우: 가장 긴 문단 하나만
+            found.append((t, False, [f"{SOFT}문단이 김: {name} {n}문장 → {want if name != 'overview' else '3문장'}으로"]))
+    if total > top + 100 and not found:   # 문장 수는 맞는데 긴 경우: 가장 긴 문단 하나만
         name, t, _ = max(paras, key=lambda x: len(unmark(x[1])))
-        found.append((t, False, [f"{SOFT}글 전체 {total}자 (800~1,000자) → {name} 문단을 줄인다"]))
+        found.append((t, False, [f"{SOFT}글 전체 {total}자 ({'800' if top == STORY_LEN[1] else '1,100'}~{top:,}자) → {name} 문단을 줄인다"]))
     return found
 
 
