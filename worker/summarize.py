@@ -18,6 +18,7 @@ from collections import Counter
 import config
 import hedge_check
 import llm
+import material_map
 import number_style
 import private
 
@@ -411,7 +412,7 @@ def _normalize(raw, ko_channel=None):
         # 같은 사람이 한 영상에서 같은 종목 의견을 두 번 말하면 (앞 요약 · 뒤 설명) 처음 것만
         if p and (pick_key(p), p["speaker"], p["action"]) not in seen:
             seen.add((pick_key(p), p["speaker"], p["action"]))
-            picks.append(p)
+            picks.append({**p, **material_map.pick_fields(p)})   # 재료 지도 줄 번호, AI 없음 (12-13 S2)
     summary = str(raw.get("summary", "")).strip()
     if not summary:
         raise SummarizeError("Gemini 답에 요약 문장이 없음")

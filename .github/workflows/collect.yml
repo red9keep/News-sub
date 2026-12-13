@@ -110,6 +110,8 @@ jobs:
           GEMINI_MODEL_FALLBACKS: ${{ vars.GEMINI_MODEL_FALLBACKS }}
           GEMINI_TEXT_MODEL: ${{ vars.GEMINI_TEXT_MODEL }}
           GEMINI_TEXT_FALLBACK: ${{ vars.GEMINI_TEXT_FALLBACK }}
+          MATERIAL_MAP: ${{ vars.MATERIAL_MAP }}
+          MATERIAL_MAP_MODELS: ${{ vars.MATERIAL_MAP_MODELS }}
           MAX_DURATION_MIN: ${{ vars.MAX_DURATION_MIN }}
           CAPTIONS_MODE: ${{ vars.CAPTIONS_MODE }}
           MAX_CAPTIONS_PER_RUN: ${{ vars.MAX_CAPTIONS_PER_RUN }}

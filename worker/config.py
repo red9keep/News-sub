@@ -38,6 +38,12 @@ GEMINI_TEXT_MODEL = os.environ.get("GEMINI_TEXT_MODEL") or GEMINI_MODEL
 # 요약 · 걸러내기 예비 모델 (11-16). 첫 모델이 404 · 429(하루 한도) · 계속된 5xx로 실패하면 이 모델로 한 번 더.
 # gemini-3.1-flash-lite는 3.5 lite와 하루 한도를 따로 세고 품질이 같은 급 (블로그 비교, doc/블로그-AI-모델-안내.md). "off"면 예비 없음
 GEMINI_TEXT_FALLBACK = os.environ.get("GEMINI_TEXT_FALLBACK") or "gemini-3.1-flash-lite"
+# 재료 지도 줄 번호 (블로그 요청 12-13, News-doc 요청-재료-지도-줄-번호.md). 방송 이슈마다 map_line 등 네 칸. "off"면 끔
+MATERIAL_MAP = (os.environ.get("MATERIAL_MAP") or "on").lower() != "off"
+# 판정 모델: 블로그가 정답지로 잰 gemini-3.1-flash-lite 먼저, 막히면 요약 모델. 바꾸면 블로그에 알린다 (정답지로 다시 잼)
+MATERIAL_MAP_MODELS = [m.strip() for m in (os.environ.get("MATERIAL_MAP_MODELS") or f"gemini-3.1-flash-lite,{GEMINI_TEXT_MODEL}").split(",")
+                       if m.strip()]
+MATERIAL_MAP_MODELS = list(dict.fromkeys(MATERIAL_MAP_MODELS))
 MAX_DURATION_MIN = int(os.environ.get("MAX_DURATION_MIN") or 60)  # Gemini가 한 번에 받아쓰는 길이. 넘으면 나눠 받는다
 SEGMENT_MIN = 30      # 나눠 받아쓸 때 한 구간 길이 (10-29)
 MAX_LONG_MIN = 180    # 자막 없는 영상을 나눠서라도 받아쓰는 최대 길이. 넘으면 건너뜀 (30분 6번 = Gemini 6회)

@@ -179,6 +179,8 @@ def save_summary(video_id, data, meta):
     _db.collection("summaries").document(video_id).set({
         **meta, **data, **day,
         "model": llm.last_model(),  # 예비 모델로 받았으면 그 이름 (11-16)
+        # 재료 지도 줄 번호를 붙일 차례 (12-13). 실행 끝에 40건씩 묶어 붙이고 done 으로 바꾼다 (material_map.py)
+        **({"mapStatus": "pending"} if config.MATERIAL_MAP and data.get("issues") else {}),
         "createdAt": firestore.SERVER_TIMESTAMP,
     })
     touched_editions.add(day["edition"])
@@ -221,6 +223,12 @@ def summaries_without_title_ko(scan=300):
 def set_summary_fields(video_id, **fields):
     _db.collection("summaries").document(video_id).update(fields)
     touched_videos.add(video_id)
+
+
+def map_pending_summaries(limit=200):
+    """재료 지도 줄 번호를 아직 안 붙인 요약 [(영상ID, 문서)] (mapStatus == pending, 12-13)."""
+    docs = _db.collection("summaries").where(filter=FieldFilter("mapStatus", "==", "pending")).limit(limit).stream()
+    return [(d.id, d.to_dict() or {}) for d in docs]
 
 
 def pending_summary_ids(limit):

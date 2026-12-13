@@ -180,12 +180,12 @@ def timed_out(err):
     return isinstance(getattr(err, "__cause__", None), (_Timeout, requests.RequestException))
 
 
-def generate_json(prompt, log=print, what="", attempts=None, wait_429=True):
+def generate_json(prompt, log=print, what="", attempts=None, wait_429=True, models=None):
     """prompt → 파싱된 JSON. 실패하면 LLMError.
 
     Gemini는 첫 모델이 404(모델 없음) · 429(하루 한도) · 5xx 두 번이면 예비 모델(GEMINI_TEXT_FALLBACK)로 넘어간다.
     attempts: 한 모델에 보낼 요청 수 상한 (기본 ATTEMPTS). wait_429=False면 429에 기다리지 않고 바로 LLMError
-    (부르는 쪽이 다른 키로 넘어갈 때)."""
+    (부르는 쪽이 다른 키로 넘어갈 때). models: Gemini 모델 차례를 이 호출만 바꾼다 (재료 지도, 12-13)."""
     global _last_model
     if config.LLM_PROVIDER == "nvidia":
         _last_model = ""
@@ -195,7 +195,7 @@ def generate_json(prompt, log=print, what="", attempts=None, wait_429=True):
         return data
     if not config.GEMINI_API_KEY:
         raise LLMError("GEMINI_API_KEY 없음")
-    models = gemini_models()
+    models = list(models or gemini_models())
     for i, model in enumerate(models):
         has_next = i + 1 < len(models)
         try:

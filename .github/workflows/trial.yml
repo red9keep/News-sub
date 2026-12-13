@@ -9,6 +9,7 @@ name: trial
 #   transcribe: videos 영상들을 models 모델마다 Gemini로 받아써 비교한다 (VPN · 유튜브 요청 없음)
 #   home-ip   : AlphaScope 가 GitHub 주소로 막히는 세 곳(국민연금 · 미래에셋 TIGER · substack)을 바로 · 집 IP 로 비교하고,
 #               접속 2개를 동시에 열어 공유기가 서로 끊지 않는지 본다 (2026-11-17, scripts/probe_home_ip.sh)
+#   material-map: 최근 hours 시간 요약의 이슈에 재료 지도 줄 번호를 판정만 한다 (저장 안 함, 글은 시험 결과에. 12-13)
 #   picks     : Firestore에 저장된 자막을 다시 요약해 종목 의견만 본다 (channels · hours 또는 videos). save면 picks만 저장
 # 저장소가 공개라 실행 로그 · Artifacts는 누구나 본다 (11-18). 요약 · 자막 · 받아쓴 글 같은 본문은 로그에 찍지 않고
 # Artifacts로도 올리지 않는다. 결과는 비공개 Firestore trials에 저장해 웹(설정 > 시험 결과)에서 본다 (worker/private.py)
@@ -20,7 +21,7 @@ on:
       mode:
         description: "시험 종류"
         type: choice
-        options: [count, vpn-only, home-ip, captions, summarize, llm-models, transcribe, picks, notify, channels, prices, feed]
+        options: [count, vpn-only, home-ip, captions, summarize, llm-models, transcribe, picks, notify, channels, prices, feed, material-map]
         default: count
       runner:
         description: "러너 (VPN swanctl 시험용, 11-13). ubuntu-latest는 26.04"
@@ -207,6 +208,18 @@ jobs:
           MAX: ${{ inputs.max }}
 
       # 가짜 실패 한 줄을 실제 Slack으로 보낸다 (주소는 비밀값 SLACK_WEBHOOK_URL)
+      - name: 재료 지도 줄 번호 시험
+        if: inputs.mode == 'material-map'
+        run: |
+          pip install -r worker/requirements.txt
+          python worker/material_map.py --hours "${HOURS:-24}"
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_TEXT_MODEL: ${{ vars.GEMINI_TEXT_MODEL }}
+          MATERIAL_MAP_MODELS: ${{ vars.MATERIAL_MAP_MODELS }}
+          HOURS: ${{ inputs.hours }}
+
       - name: Slack 알림 시험
         if: inputs.mode == 'notify'
         working-directory: worker

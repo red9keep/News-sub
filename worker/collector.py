@@ -21,6 +21,7 @@ import topic
 import transcribe
 import youtube
 from transcribe import QuotaExceeded
+import material_map
 import notify
 
 
@@ -125,6 +126,7 @@ class Collector:
         self.required = set(required)  # 필수 채널 ID: 상한 · 주제 걸러내기 없이 먼저 받는다
         self.now = now
         self.handled = set()
+        self.pings = []          # 실행 끝에 부를 블로그 방송 기록 실행 (vid, 채널, 제목)
         self.summarized = set()  # 이번 실행에서 요약을 시도한 영상 (밀린 요약 재시도와 겹치지 않게)
         self.yt_state = yt_state
         self.yt, self.defer_reason = captions_mode(now, yt_state)
@@ -537,8 +539,14 @@ class Collector:
         cats = ", ".join(data["categories"]) or "분류 없음"
         picks = f", 종목 의견 {len(data['picks'])}건" if data["picks"] else ""
         self.run.log(f"[{ch_name}] 요약 저장 ({cats}{picks}): {short(title)}")
-        self.ping_blog(vid, ch_name, title)
+        # 블로그 부르기는 실행 끝, 재료 지도 줄 번호를 붙인 뒤에 (12-13). 실행이 죽으면 블로그 11:50 예비 확인으로 받는다
+        self.pings.append((vid, ch_name, title))
         return True
+
+    def flush_pings(self):
+        for args in self.pings:
+            self.ping_blog(*args)
+        self.pings = []
 
     def wait_for_captions(self, ch_name, title):
         """자막이 없을 때 받아쓰기 대신 기다릴까 — 매드머니 본방송이고 한국 시각이 마지막 필수 회차(11:30) 전이면 True."""
@@ -641,6 +649,26 @@ class Collector:
             self.yt_state["blockStreak"] = 0
 
 
+def map_materials(log):
+    """재료 지도 줄 번호 (12-13, material_map.py): mapStatus == pending 인 요약의 이슈마다 칸 네 개를 붙인다.
+    AI 호출이 실패(한도)하면 그 요약은 pending 그대로 두어 다음 실행에서 다시. 글은 로그에 찍지 않는다 (공개 저장소)."""
+    if not (config.SUMMARIZE and config.MATERIAL_MAP):
+        return
+    try:
+        rows = store.map_pending_summaries()
+        if not rows:
+            return
+        done, n, used = material_map.apply(rows, log=lambda msg, *a: log(msg))
+        for vid, issues in done.items():
+            store.set_summary_fields(vid, issues=issues, mapStatus="done", mapAt=store.now_utc())
+    except Exception as e:  # 줄 번호 때문에 수집 실행이 실패하면 안 된다
+        log(f"재료 지도 줄 번호 붙이기 실패: {reasons.describe(e)}", "error", detail=traceback.format_exc())
+        return
+    lines = sum(len(d.get("issues") or []) for vid, d in rows if vid in done)
+    log(f"재료 지도 줄 번호: 요약 {len(done)}/{len(rows)}개 · 이슈 {lines}줄 (같은 주제 묶어 판정: 파이썬 {n['파이썬']} · AI {n['AI']} · "
+        f"AI 실패 {n['AI 실패']}" + (f", 모델 {', '.join(used)}" if used else "") + ")", "info")
+
+
 def backfill_title_ko(log, batch=40):
     """titleKo(웹에 보이는 한국어 제목)가 생기기 전(10-23)에 만든 요약의 제목만 번역해 채운다. 다 채우면 더 하지 않음.
     유튜브 요청 없음 (Gemini만)."""
@@ -708,6 +736,7 @@ def main():
         print("예약 시각이 지난 채널이 없고, 처리할 수 있는 대기 영상도 없어 종료합니다."
               + (f" ({reason})" if has_pending else ""))
         backfill_title_ko(lambda msg, level="info": print(msg))
+        map_materials(lambda msg, level="info", detail=None: print(msg))
         return
 
     run = store.Run(config.RUN_TRIGGER)
@@ -732,6 +761,8 @@ def main():
                     run.log(f"[{ch.get('name')}] 채널 조회 실패: {reasons.describe(e)}", "error", detail=reasons.text(e))
         collector.process_pending_summaries()
         backfill_title_ko(run.log)
+        map_materials(run.log)
+        collector.flush_pings()
         run.log(f"모든 작업을 마쳤습니다. 받기 시도 {collector.taken}개, 오늘 누적 {collector.day_count}개 "
                 f"({', '.join(f'{g} {n}' for g, n in sorted(collector.day_counts.items())) or '없음'}), "
                 f"유튜브 요청 {captions.request_count()}번"
@@ -744,6 +775,8 @@ def main():
         status, note = "quota", "Gemini 한도 도달"
         run.log("Gemini 일일 한도에 도달했습니다. 남은 영상은 다음 실행에서 처리합니다.", "error", detail=reasons.text(e))
         notify.gemini_day_limit("받아쓰기")
+        map_materials(run.log)
+        collector.flush_pings()
     except Exception as e:
         run.log(f"예기치 못한 오류로 중단: {reasons.describe(e)}", "error", detail=traceback.format_exc())
         notify.crashed(reasons.explain(e))
