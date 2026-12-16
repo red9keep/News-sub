@@ -112,6 +112,7 @@ jobs:
           GEMINI_TEXT_FALLBACK: ${{ vars.GEMINI_TEXT_FALLBACK }}
           MATERIAL_MAP: ${{ vars.MATERIAL_MAP }}
           MATERIAL_MAP_MODELS: ${{ vars.MATERIAL_MAP_MODELS }}
+          MATERIAL_MAP_BACK: ${{ vars.MATERIAL_MAP_BACK }}   # 재료 지도 지난 요약 소급 (12-16 S9). off 면 끔
           MAX_DURATION_MIN: ${{ vars.MAX_DURATION_MIN }}
           CAPTIONS_MODE: ${{ vars.CAPTIONS_MODE }}
           MAX_CAPTIONS_PER_RUN: ${{ vars.MAX_CAPTIONS_PER_RUN }}

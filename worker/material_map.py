@@ -215,6 +215,84 @@ def apply(summaries, log=print):
     return done, n, used
 
 
+# ---------- S9 ~ S13 지난 요약 소급 (블로그 요청 12-16) ----------
+# mapStatus 칸이 없는 지난 요약(켠 날 12-13 22:22 전)에 지금과 같은 판정으로 칸 네 개를 붙인다. 가장 앞 날부터 하루씩.
+# 수집 실행마다 정기 판정(map_materials) 뒤에 BACK_UNITS 주제까지 (40건 묶음 두 번 = 요청 2 ~ 4번).
+# 모델은 정기 판정 첫 모델(gemini-3.1-flash-lite)만 — 요약 모델(3.5 lite) 한도를 쓰지 않는다. 429면 그 실행은 멈추고 다음 실행에서.
+# 이미 mapStatus 가 있는 요약(done · pending)은 건드리지 않는다 (S10). 붙인 이슈에는 map_back = 붙인 한국 날짜 (S11).
+# 어디까지 했는지 · 건수(S13)는 Firestore meta/mapBack 에 남긴다
+BACK_UNITS = 80
+BACK_END = "2026-12-14"   # 이 날(KST) 전에 저장된 요약까지 (정기 판정은 12-13 23:00 회차부터)
+
+
+def back_candidates(rows):
+    """소급할 요약: mapStatus 가 없고 이슈가 있는 것."""
+    return [(vid, d) for vid, d in rows if not d.get("mapStatus") and d.get("issues")]
+
+
+def backfill(log=print, units=BACK_UNITS):
+    """한 번(수집 실행 하나) 소급. 반환: 이번에 붙인 요약 수 (끝났거나 꺼져 있으면 0)."""
+    from datetime import datetime, timedelta
+
+    import store
+    db = store.init()
+    ref = db.collection("meta").document("mapBack")
+    st = (ref.get().to_dict() or {})
+    if st.get("finishedAt"):
+        return 0
+    if not st.get("day"):
+        first = next(iter(db.collection("summaries").order_by("createdAt").limit(1).stream()), None)
+        made = (first.to_dict() or {}).get("createdAt") if first else None
+        st["day"] = made.astimezone(config.KST).strftime("%Y-%m-%d") if made else BACK_END
+        st["firstDay"] = st["day"]
+    today = datetime.now(config.KST).strftime("%Y-%m-%d")
+    picked, topics, day = [], set(), st["day"]
+    while day < BACK_END and len(topics) < units:
+        rows = store.summaries_of_day(day)
+        for vid, d in sorted(back_candidates(rows), key=lambda r: str(r[1].get("createdAt") or "")):
+            new = {" ".join(str(it.get("topic") or "").split()) for it in d["issues"]} - {""}
+            if picked and len(topics | new) > units:
+                break
+            picked.append((vid, d))
+            topics |= new
+        else:
+            day = (datetime.strptime(day, "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")
+            continue
+        break
+    if not picked:
+        st.update(day=day, finishedAt=store.now_utc())
+        ref.set(st, merge=True)
+        log(f"재료 지도 소급: 끝 ({st.get('firstDay')} ~ {BACK_END} 전, 요약 {st.get('summaries', 0)}개)", "info")
+        return 0
+    keep = config.MATERIAL_MAP_MODELS
+    config.MATERIAL_MAP_MODELS = keep[:1]   # S12: 정기 판정 첫 모델만
+    try:
+        done, n, used = apply(picked, log=lambda msg, *a: log(msg))
+    finally:
+        config.MATERIAL_MAP_MODELS = keep
+    lines = 0
+    for vid, d in picked:
+        if vid not in done:
+            continue
+        issues = [{**it, "map_back": today} for it in done[vid]]
+        extra = {}
+        if d.get("picks") and not all("map_line" in p for p in d["picks"]):   # 종목 의견도 지금 요약과 같게 (AI 없음)
+            extra["picks"] = [{**p, **pick_fields(p)} for p in d["picks"]]
+        store.set_summary_fields(vid, issues=issues, mapStatus="done", mapAt=store.now_utc(), mapBack=today, **extra)
+        lines += len(issues)
+    days = sorted({(d.get("createdAt").astimezone(config.KST).strftime("%Y-%m-%d")) for vid, d in picked if vid in done})
+    for k, v in (("summaries", len(done)), ("lines", lines), ("py", n["파이썬"]), ("ai", n["AI"]), ("fail", n["AI 실패"])):
+        st[k] = st.get(k, 0) + v
+    st["models"] = sorted(set(st.get("models") or []) | set(used))
+    st["lastDay"] = max([st.get("lastDay") or ""] + days)
+    st["day"] = day   # 그날 남은 요약은 다음 실행에서 (다 붙인 요약은 mapStatus 가 생겨 다시 고르지 않음)
+    ref.set(st, merge=True)
+    log(f"재료 지도 소급: {', '.join(days) or day} 요약 {len(done)}/{len(picked)}개 · 이슈 {lines}줄 (같은 주제 묶어 판정: "
+        f"파이썬 {n['파이썬']} · AI {n['AI']} · AI 실패 {n['AI 실패']}" + (f", 모델 {', '.join(used)}" if used else "")
+        + f") · 누적 요약 {st['summaries']}개", "info")
+    return len(done)
+
+
 # ---------- 시험 (trial material-map): 최근 요약에 저장 없이 판정만, 글은 비공개 시험 결과에 ----------
 
 def main():

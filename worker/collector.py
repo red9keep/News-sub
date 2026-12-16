@@ -657,7 +657,7 @@ def map_materials(log):
     try:
         rows = store.map_pending_summaries()
         if not rows:
-            return
+            return map_backfill(log)
         done, n, used = material_map.apply(rows, log=lambda msg, *a: log(msg))
         for vid, issues in done.items():
             store.set_summary_fields(vid, issues=issues, mapStatus="done", mapAt=store.now_utc())
@@ -665,8 +665,20 @@ def map_materials(log):
         log(f"재료 지도 줄 번호 붙이기 실패: {reasons.describe(e)}", "error", detail=traceback.format_exc())
         return
     lines = sum(len(d.get("issues") or []) for vid, d in rows if vid in done)
+    if len(done) == len(rows):   # S12: 정기 판정이 다 끝난 실행에서만 소급 (정기 몫 먼저)
+        map_backfill(log)
     log(f"재료 지도 줄 번호: 요약 {len(done)}/{len(rows)}개 · 이슈 {lines}줄 (같은 주제 묶어 판정: 파이썬 {n['파이썬']} · AI {n['AI']} · "
         f"AI 실패 {n['AI 실패']}" + (f", 모델 {', '.join(used)}" if used else "") + ")", "info")
+
+
+def map_backfill(log):
+    """재료 지도 S9 ~ S13 (12-16): 지난 요약 소급. 변수 MATERIAL_MAP_BACK 이 off 면 안 함. 실패해도 수집 실행은 그대로."""
+    if os.environ.get("MATERIAL_MAP_BACK", "on").lower() == "off":
+        return
+    try:
+        material_map.backfill(log)
+    except Exception as e:
+        log(f"재료 지도 소급 실패: {reasons.describe(e)}", "error", detail=traceback.format_exc())
 
 
 def backfill_title_ko(log, batch=40):

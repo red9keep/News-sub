@@ -2,7 +2,7 @@
 import json
 import os
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import firebase_admin
 from firebase_admin import credentials, firestore, storage
@@ -228,6 +228,14 @@ def set_summary_fields(video_id, **fields):
 def map_pending_summaries(limit=200):
     """재료 지도 줄 번호를 아직 안 붙인 요약 [(영상ID, 문서)] (mapStatus == pending, 12-13)."""
     docs = _db.collection("summaries").where(filter=FieldFilter("mapStatus", "==", "pending")).limit(limit).stream()
+    return [(d.id, d.to_dict() or {}) for d in docs]
+
+
+def summaries_of_day(day):
+    """그 한국 날짜(00:00 ~ 24:00 KST)에 저장된 요약 [(영상ID, 문서)] (재료 지도 소급, 12-16)."""
+    start = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=config.KST)
+    docs = (_db.collection("summaries").where(filter=FieldFilter("createdAt", ">=", start))
+            .where(filter=FieldFilter("createdAt", "<", start + timedelta(days=1))).stream())
     return [(d.id, d.to_dict() or {}) for d in docs]
 
 
