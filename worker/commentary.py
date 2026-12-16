@@ -4,8 +4,9 @@
 '이어 쓰는 시황 기사'(17 ~ 22절, format "story") 한 편을 쓰고, Firestore columns/{날짜}-{am|pm}에 칸으로 나눠 저장한다.
 블로그는 status가 ready인 것만 발행한다. 옛 틀(facts · views, 오름 · 내림 시각 따로)은 11-19에 버림 (18절 Q19).
 
-    am  아침 편: 미국 마감 해설 + 오늘 한국장 관전 포인트. 재료 = 전날 18:40 ~ 당일 08:30, 마감 08:30
-    pm  저녁 편: 한국 마감 해설 + 오늘 밤 미국장 관전 포인트. 재료 = 당일 08:30 ~ 18:40, 마감 18:40 (67절, 12-09)
+    am  아침 편: 미국 마감 해설 + 오늘 한국장 관전 포인트. 재료 = 전날 17:40 ~ 당일 08:30, 마감 08:30
+    pm  저녁 편: 한국 마감 해설 + 오늘 밤 미국장 관전 포인트. 재료 = 당일 08:30 ~ (올림 17:40 전 영상), 마감 18:00 (78절, 12-16)
+        장 전 방송(올림 09:00 전 · 아침 프로그램)은 저녁 편 재료에서 뺀다 (79절, pm_material)
 
 무엇이 중요한지(변수 후보 순위 · 글의 무게)는 AI가 아니라 여기서 먼저 정한다 (driver_candidates · day_shape).
 
@@ -34,9 +35,19 @@ BRIEFING_URL = "https://raw.githubusercontent.com/red6keep-droid/alphascope/gh-p
 # 편별 재료 시간대 · 마감 (KST). start는 (며칠 전, 시, 분)
 SLOTS = {
     # 67절 (12-09): 저녁 2차 20:30 → 18:30, 마감 20:40 → 18:40. 아침 편 재료도 18:40부터 (그 사이 한국 저녁 방송이 빠지지 않게)
-    "am": {"start": (-1, 18, 40), "end": (0, 8, 30), "market": "US", "next": "KR"},
-    "pm": {"start": (0, 8, 30), "end": (0, 18, 40), "market": "KR", "next": "US"},
+    # 78절 (12-16): 저녁 2차 18:30 → 17:50, 마감 18:40 → 18:00. 재료는 올림 17:40 전 영상(PM_CUT), 아침 편은 전날 17:40부터
+    "am": {"start": (-1, 17, 40), "end": (0, 8, 30), "market": "US", "next": "KR"},
+    "pm": {"start": (0, 8, 30), "end": (0, 18, 0), "market": "KR", "next": "US"},
 }
+# 78절 Q78-1 · Q78-2: 저녁 편 재료 = 올림(publishedAt) 17:40 전 영상. 증시인사이트(18:00) 등 그 뒤 영상은 다음 날 아침 편.
+# 요약 저장(createdAt)은 2차 실행(17:50) 때까지 받은 것을 다 읽고 올림 시각으로 자른다 (17:3x 수집 회차가 17:40을 조금 넘겨도 들게).
+# 아침 편은 전날 17:40부터 받은 요약에서, 전날 저녁 편이 읽을 수 있었던 것(저장 18:00 전 · 올림 17:40 전)을 뺀다 — 구멍 · 겹침 없음
+PM_CUT = (17, 40)
+# 79절 (12-16): 저녁 편 재료에서 장 전 방송을 뺀다. 올림이 그날 09:00 전이면 채널 상관없이,
+# 아침 프로그램(KB증권 모닝미팅 · 하나증권 모닝브리프 · 삼성증권 모닝브리핑 · 한국투자증권 핫리포트)은 올림 시각과 상관없이.
+# 수집 · 요약은 그대로 (아침 편 · 리포트 · 칼럼 · 종목 페이지가 씀). 채널 이름 + 제목에서 찾는다 (삼성증권 마감브리핑은 남음)
+PM_OPEN = (9, 0)
+MORNING_SHOW = re.compile(r"모닝\s*(?:미팅|브리프|브리핑)|핫\s*리포트|morning\s*(?:meeting|brief)", re.I)
 MAX_MATERIAL_CHARS = 60_000
 # 마감 몇 분 전부터 쓸 수 있는지 (am 08:00 · pm 20:20부터). 11-20: 몇 시간 늦게 돈 예비 cron이 slot auto로
 # 다른 편을 미리 써 버림 (아침 편 04:35 = 미국 마감 전, 저녁 편 12:58 = 한국 마감 전) → 이보다 이르면 쓰지 않는다
@@ -44,6 +55,7 @@ WRITE_OPEN_MIN = {"am": 30, "pm": 20}
 # 저녁 편 1차 · 2차 (31 · 32절, 11-20): 1차는 16:40에 써서 16:55까지 저장 (블로그 17:00 발행),
 # 2차는 20:30에 저녁 방송을 보태 같은 문서를 rev 올려 다시 씀 (블로그 21:00이 rev가 오르면 고쳐 씀).
 # 67절 (12-09): 2차 18:30 (마감 18:40, 18:20부터 씀). 블로그 안전망은 19:00
+# 78절 (12-16): 2차 17:50 (마감 18:00, 17:40부터 씀). 블로그 안전망은 18:20
 PM1_END = (0, 16, 55)
 PM1_BRIEFING_WAIT = (16, 50)   # 35절 Q33: 1차 때 묶음이 없으면 이 시각까지 기다리며 다시 본다
 BRIEFING_POLL_SEC = 150
@@ -54,7 +66,7 @@ AM1_END = (0, 7, 40)
 AM1_BRIEFING_WAIT = (7, 25)
 ROUND1 = {"am": (AM1_END, AM1_BRIEFING_WAIT), "pm": (PM1_END, PM1_BRIEFING_WAIT)}
 # 정시 실행 시각 (cron-trigger COMMENTARY 표와 같게). 61절 다시 쓰기 한도 셈 · 기한에 쓴다
-RUN_TIMES = {("am", 1): (7, 10), ("am", 2): (8, 10), ("pm", 1): (16, 40), ("pm", 2): (18, 30)}
+RUN_TIMES = {("am", 1): (7, 10), ("am", 2): (8, 10), ("pm", 1): (16, 40), ("pm", 2): (17, 50)}
 # 61절 다시 쓰기 (12-04): Hydrogen 하루(17:00 ~ 17:00) 키마다 20회에서 정시 실행 상한 · 받아쓰기 예비 몫을 늘 남긴다
 HYDROGEN_DAY = 20
 RETRY_RESERVE = 3   # 받아쓰기 예비(4-hydrogen) · 손 시험 몫
@@ -63,12 +75,12 @@ RETRY_MAX = 5
 RETRY_NEED_MIN = 8  # 다시 쓰기를 시작하려면 끝내야 하는 시각까지 이만큼 남아야 한다
 # 다시 쓰기를 할 수 있는 때 (시작, 끝내야 하는 시각). 정시 실행 뒤 · 09:20 · 12:20 실행 (61절 표)
 RETRY_WINDOWS = [((7, 0), (7, 55)), ((8, 0), (9, 15)), ((9, 15), (10, 0)), ((12, 0), (13, 0)),
-                 ((16, 30), (17, 0)), ((18, 20), (20, 0))]
+                 ((16, 30), (17, 0)), ((17, 40), (20, 0))]   # 78절: 저녁 2차 17:50 (17:40부터 씀)
 
 
 def pm_round(now):
-    """저녁 편 몇 차인가. 18시 전이면 1차."""
-    return 1 if now.hour < 18 else 2
+    """저녁 편 몇 차인가. 17:30 전이면 1차 (1차 마감 16:55 · 2차는 17:40부터 씀, 78절)."""
+    return 1 if (now.hour, now.minute) < (17, 30) else 2
 
 
 def am_round(now):
@@ -121,6 +133,55 @@ def load_summaries(start, end):
     return items
 
 
+def published(it):
+    """요약의 영상 올림 시각 (KST datetime). 없거나 읽을 수 없으면 None."""
+    p = it.get("publishedAt")
+    if isinstance(p, datetime):
+        return p.astimezone(config.KST)
+    try:
+        return datetime.fromisoformat(str(p).replace("Z", "+00:00")).astimezone(config.KST)
+    except ValueError:
+        return None
+
+
+def morning_show(it):
+    """79절: 아침 프로그램 (채널 이름 · 제목에 모닝미팅 · 모닝브리프 · 모닝브리핑 · 핫리포트)."""
+    return bool(MORNING_SHOW.search(f"{it.get('channelName') or ''} {it.get('title') or ''}"))
+
+
+def slot_material(day, slot, items, log=print):
+    """편 재료 고르기 (78 · 79절). pm: 올림 09:00 전 · 아침 프로그램 · 올림 17:40 뒤를 뺌.
+    am: 전날 저녁 편이 읽을 수 있었던 영상(저장 18:00 전 · 올림 17:40 전)을 뺌. 올림 시각이 없는 요약은 남긴다."""
+    base = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=config.KST)
+    keep, why = [], Counter()
+    if slot == "pm":
+        opens = base.replace(hour=PM_OPEN[0], minute=PM_OPEN[1])
+        cut = base.replace(hour=PM_CUT[0], minute=PM_CUT[1])
+        for it in items:
+            p = published(it)
+            if p is not None and p < opens:
+                why["장 전 올림"] += 1
+            elif morning_show(it):
+                why["아침 프로그램"] += 1
+            elif p is not None and p >= cut:
+                why[f"올림 {PM_CUT[0]}:{PM_CUT[1]:02d} 뒤 → 다음 날 아침 편"] += 1
+            else:
+                keep.append(it)
+    else:
+        prev = base - timedelta(days=1)
+        cut = prev.replace(hour=PM_CUT[0], minute=PM_CUT[1])
+        pm_end = window(prev.strftime("%Y-%m-%d"), "pm")[1]
+        for it in items:
+            p, made = published(it), it.get("createdAt")
+            if p is not None and p < cut and made and made < pm_end:
+                why["전날 저녁 편 재료"] += 1
+            else:
+                keep.append(it)
+    if why:
+        log(f"재료에서 뺌 {len(items) - len(keep)}개: " + " · ".join(f"{k} {n}" for k, n in why.items()))
+    return keep
+
+
 # 70절 Q65: 블로그 주간 묶음 칸. 월요일 아침 묶음에도 붙는다 (kind: week-preview). 평일 틀 글은 이 칸 없이 쓴다
 WEEK_KEYS = ("kind", "week", "records", "earnings", "us_last")
 
@@ -135,8 +196,9 @@ def weekday_briefing(b, log=print):
 
 
 # 67 · 68절: 저녁 2차는 블로그 news 칸 18:20 판을 읽는다 (옛 판이면 NEWS_WAIT까지 다시 받음)
-NEWS_FRESH = (18, 20)
-NEWS_WAIT = (18, 33)
+# 78절: 블로그 news 다시 쓰기가 2차 재료 마감 전(17:30 대)으로 → 17:30 뒤 판이면 새 판, 아니면 17:53까지 다시 받음
+NEWS_FRESH = (17, 30)
+NEWS_WAIT = (17, 53)
 NEWS_POLL_SEC = 60
 
 
@@ -2350,7 +2412,7 @@ def retry_caps(now, log=print):
 
 
 def retry_targets(now, docs):
-    """다시 쓸 편 [(day, slot)], 오래된 것부터: '호출 실패' skip · 평일 편 · 그 편 마감(08:30 · 20:40) 뒤 · 기한 전."""
+    """다시 쓸 편 [(day, slot)], 오래된 것부터: '호출 실패' skip · 평일 편 · 그 편 마감(08:30 · 18:00) 뒤 · 기한 전."""
     found = []
     for dd in (2, 1, 0):
         day = (now - timedelta(days=dd)).strftime("%Y-%m-%d")
@@ -2500,7 +2562,9 @@ def run(day, slot, status, force=False, dry=False, log=print, out=print, model=N
             # 11-30 블로그 요청: 토요일엔 미국장이 없어 블로그가 일요일 아침 묶음을 만들지 않고, 이 편을 읽지도 않는다
             # (11-29 아침 글이 ready로 저장됐지만 묶음이 없어 발행 검사에서 막힘). 요청을 쓰지 않고 skip만 남긴다
             raise Skip("일요일 · 묶음 없음")
-        items = load_summaries(start, end if free else min(end, now))
+        def load(until):   # 78 · 79절: 편 재료 고르기 (pm 장 전 방송 · 17:40 뒤 올림 빼기, am 전날 저녁 편 몫 빼기)
+            return slot_material(day, slot, load_summaries(start, until), log)
+        items = load(end if free else min(end, now))
         briefing = load_briefing(day, slot, log)
         if briefing is None and rnd == 1 and not free:   # 35절 Q33 · 44절: 묶음이 늦는 날 16:50 (아침 07:25)까지 2 ~ 3분마다 다시 본다
             until = end.replace(hour=r1_wait[0], minute=r1_wait[1])
@@ -2509,9 +2573,10 @@ def run(day, slot, status, force=False, dry=False, log=print, out=print, model=N
                 time.sleep(BRIEFING_POLL_SEC)
                 briefing = load_briefing(day, slot, log)
             if briefing is not None:
-                items = load_summaries(start, min(end, datetime.now(config.KST)))
+                items = load(min(end, datetime.now(config.KST)))
         if slot == "pm" and rnd == 2 and not free and briefing is not None:
             # 68절: 블로그 news 칸 18:20 판은 18:22쯤 gh-pages에 오르고 raw 캐시가 최대 5분 → 옛 판이면 18:33까지 1분마다 다시
+            # 78절: 17:30 판 · 17:53까지
             fresh = end.replace(hour=NEWS_FRESH[0], minute=NEWS_FRESH[1])
             until = end.replace(hour=NEWS_WAIT[0], minute=NEWS_WAIT[1])
             while ((news_at(briefing) or fresh) < fresh
@@ -2520,7 +2585,7 @@ def run(day, slot, status, force=False, dry=False, log=print, out=print, model=N
                     f"{NEWS_POLL_SEC}초 뒤 다시 ({until:%H:%M}까지)")
                 time.sleep(NEWS_POLL_SEC)
                 briefing = load_briefing(day, slot, log) or briefing
-            items = load_summaries(start, min(end, datetime.now(config.KST)))
+            items = load(min(end, datetime.now(config.KST)))
         if briefing is not None and not week:
             briefing = weekday_briefing(briefing, log)
         made = (old or {}).get("createdAt")
