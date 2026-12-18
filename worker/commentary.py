@@ -73,9 +73,16 @@ RETRY_RESERVE = 3   # 받아쓰기 예비(4-hydrogen) · 손 시험 몫
 RETRY_MIN = 2       # 이만큼 남은 키만 쓴다 (글 1 + 고쳐 쓰기 1)
 RETRY_MAX = 5
 RETRY_NEED_MIN = 8  # 다시 쓰기를 시작하려면 끝내야 하는 시각까지 이만큼 남아야 한다
-# 다시 쓰기를 할 수 있는 때 (시작, 끝내야 하는 시각). 정시 실행 뒤 · 09:20 · 12:20 실행 (61절 표)
-RETRY_WINDOWS = [((7, 0), (7, 55)), ((8, 0), (9, 15)), ((9, 15), (10, 0)), ((12, 0), (13, 0)),
-                 ((16, 30), (17, 0)), ((17, 40), (20, 0))]   # 78절: 저녁 2차 17:50 (17:40부터 씀)
+# 81절: 다시 쓰기의 3.6 Flash 시황 몫, 키마다 하루(17:00 ~) 이만큼까지 (정시 실행 예비 3 × 4번 = 12). 실행마다는 STORY_FALLBACK_BUDGET
+STORY_FB_DAY = 12
+# 다시 쓰기를 할 수 있는 때 (시작, 끝내야 하는 시각). 정시 실행 뒤 · 다시 쓰기 실행 (61 · 81절, cron-trigger COMMENTARY 표)
+# 81절 (12-18): 혼잡한 날 바퀴 = 아침 08:50 · 09:10 · 09:30 · 09:50 (10:00까지), 저녁 1차 뒤 17:15 (2차 전),
+#   저녁 2차 뒤 18:10 ~ 20:30 20분마다. 12:20은 그대로 (지난 편)
+RETRY_WINDOWS = [((7, 0), (7, 55)), ((8, 0), (8, 40)), ((8, 40), (10, 5)), ((12, 0), (13, 0)),
+                 ((16, 30), (17, 0)), ((17, 5), (17, 38)), ((17, 40), (18, 8)), ((18, 8), (20, 50))]
+# 81절 Q81-3: 블로그가 낸 편 목록 (gh-pages). 사람이 손으로 낸 편은 columns가 skip이어도 다시 쓰지 않는다
+PUBLISHED_URL = "https://raw.githubusercontent.com/red6keep-droid/alphascope/gh-pages/commentary/published.json"
+HAND_PUBLISHED = {"2026-12-18-pm"}   # 81절: 블로그가 19:02에 손으로 냄 (목록 파일이 생기기 전)
 
 
 def pm_round(now):
@@ -940,8 +947,15 @@ def unify_names(texts, log):
 
 STORY_MODEL = "gemini-4-hydrogen"   # 11-18 사용자 결정: 3.6 flash보다 글이 낫고 503 기다림 없음 · 받아쓰기(3.6 flash)와 한도가 갈림
                                     # flash-lite로는 넘어가지 않는다 (11-17: 문단이 얇고, 고쳐 쓰다 출처를 지어냄)
-STORY_WAIT_MIN = 30    # 호출이 안 되면(한도 · 혼잡) 이만큼까지 기다리며 다시 해 본다 (마감 안에서만, 21절). 그래도 안 되면 그 편 skip
-STORY_PAUSE_SEC = 300  # 두 키가 다 안 됐을 때 다음 시도까지 쉬는 시간
+# 81절 Q81-1 (12-18): 한 바퀴 = 기본 모델(Hydrogen) 1번 → 예비 모델(3.6 Flash) 1번. 503 · 504 · 응답 없음(혼잡)은 키를 바꿔도
+# 같은 모델이면 같이 막히므로(12-18 두 키 모두) 예비 키로 넘기지 않고 바로 다음 모델로. 429(한도)만 키를 바꾼다.
+# 둘 다 안 되면 ROUND_GAP_SEC 쉬고 다음 바퀴 — 마감(deadline) 안에서만. 마감이 없는 손 실행은 STORY_WAIT_MIN까지
+ROUND_GAP_SEC = 15 * 60
+ROUND_NEED_SEC = 3 * 60   # 쉰 뒤 마감까지 이만큼은 남아야 다음 바퀴를 돈다
+STORY_WAIT_MIN = 40
+# 요청 하나의 응답 대기 상한 (81절, 그전 10분). 11-18 ~ 12-18 시황 로그: Hydrogen 답 72 ~ 106초 · 가장 늦은 성공 약 240초 (12-17 저녁 2차),
+# 3.6 Flash 44 ~ 100초. 504는 늘 600초째(대기 상한)에 왔고 503도 길면 8분 걸림 → 5분이면 성공한 답은 모두 받고 막힌 요청에 덜 매달린다
+STORY_TIMEOUT_SEC = 300
 STORY_REWRITES = 2     # 틀이 어긋나면(제목에 걸린 점 등) 처음부터 다시 쓰는 횟수
 # 편당 요청 상한 (키마다, 재시도 · 고쳐 쓰기 · 다시 쓰기 · 기다린 뒤 다시 모두 포함). Hydrogen 무료 하루 20회 (11-18 AI Studio)
 # → 두 편 12회 + 받아쓰기 예비(4-hydrogen) · 손 시험 몫 8회. 보통 편은 글 1 + 고쳐 쓰기 0 ~ 2 = 1 ~ 3회
@@ -953,7 +967,7 @@ STORY_BUDGETS = {("am", 1): 3, ("am", 2): 5, ("pm", 1): 4, ("pm", 2): 5}
 # 받아쓰기(GEMINI_MODEL)와 하루 20회를 나눠 쓰므로 편당 키마다 STORY_FALLBACK_BUDGET번까지. flash-lite로는 여전히 안 간다
 STORY_FALLBACK = "gemini-3.6-flash"
 STORY_FALLBACK_BUDGET = 3
-STORY_ATTEMPTS = 2     # 호출 하나에 보내는 요청 수 (503 · 깨진 JSON이면 한 번 더). 429는 기다리지 않고 바로 다음 키
+STORY_ATTEMPTS = 1     # 81절: 키 하나에 보내는 요청 수 (그전 2 — 503이면 20초 뒤 같은 모델로 한 번 더). 429는 기다리지 않고 바로 다음 키
 
 
 class OutOfBudget(llm.LLMError):
@@ -962,7 +976,9 @@ class OutOfBudget(llm.LLMError):
 
 # 61절 다시 쓰기: 키마다 남은 몫 {키 이름: 상한}. 있으면 기본 모델 상한을 키마다 이 값으로 (budget보다 작을 때)
 RETRY_CAPS = None
-# 61절 다시 쓰기 · 64절 18:00 다시 쓰기: 한 번만 시도 — 안 되면 쉬지 않고, 예비 모델로 넘어가지 않고 바로 skip
+# 81절: 다시 쓰기의 3.6 Flash 몫 {키 이름: 상한} (하루 STORY_FB_DAY에서 이미 쓴 것을 뺌). None이면 STORY_FALLBACK_BUDGET
+RETRY_FB_CAPS = None
+# 61절 다시 쓰기 · 64절 18:00 다시 쓰기: 한 바퀴만 — 안 되면 쉬지 않고 바로 skip (81절: 바퀴 안에서 3.6 Flash로는 넘어감)
 NO_WAIT = False
 # 64절 Q57: 저녁 1차가 빠진 평일 18:00에 3.6 Flash로만 한 번 더 (COMMENTARY_EVENING 켜야 저장)
 EVENING_AT = (18, 0)
@@ -986,12 +1002,14 @@ def story_keys():
     if RETRY_CAPS is not None:
         for k in keys:
             k["cap"] = RETRY_CAPS.get(k["name"], 0)
+        keys.sort(key=lambda k: -k["cap"])   # 81절: 몫이 많이 남은 키부터 (바퀴가 여러 번 돌아도 한 키에 몰리지 않게)
     RUN_KEYS = keys
     return keys
 
 
 def story_call(prompt, what, keys, log, budget=STORY_BUDGET, field="used", model=None):
-    """기본 키로 안 되면 예비 키로. 둘 다 안 되면 LLMError (둘 다 상한을 다 썼으면 OutOfBudget).
+    """기본 키로 429(한도)면 예비 키로. 혼잡(503 · 504 · 응답 없음)이면 키를 바꾸지 않고 바로 LLMError (81절).
+    안 되면 LLMError (모든 키가 상한을 다 썼으면 OutOfBudget).
     된 키를 맨 앞으로 옮겨 다음 호출도 그 키부터 쓴다.
     field: 요청 수를 세는 칸 ("used" 기본 모델 · "fb" 예비 모델), budget: 그 칸의 키마다 상한. model을 주면 그 Gemini 모델로."""
     import transcribe
@@ -999,8 +1017,12 @@ def story_call(prompt, what, keys, log, budget=STORY_BUDGET, field="used", model
         config.GEMINI_TEXT_MODEL = model
     last = None
 
-    def cap(k):   # 61절 다시 쓰기는 키마다 남은 몫이 상한
-        return min(budget, k["cap"]) if field == "used" and "cap" in k else budget
+    def cap(k):   # 61절 다시 쓰기는 키마다 남은 몫이 상한 (81절: 3.6 Flash도 하루 몫 RETRY_FB_CAPS)
+        if field == "used" and "cap" in k:
+            return min(budget, k["cap"])
+        if field == "fb" and RETRY_FB_CAPS is not None:
+            return min(budget, RETRY_FB_CAPS.get(k["name"], 0))
+        return budget
     for i, k in enumerate(list(keys)):
         left = cap(k) - k[field]
         if left <= 0:
@@ -1014,8 +1036,8 @@ def story_call(prompt, what, keys, log, budget=STORY_BUDGET, field="used", model
                                   attempts=min(STORY_ATTEMPTS, left), wait_429=False)
         except llm.LLMError as e:
             last = e
-            if llm.timed_out(e):   # 64절: 응답 없음 · 끊김은 키 탓이 아니다. 다음 키로 또 10분씩 기다리지 않는다
-                log(f"  {k['name']}: 호출 실패 ({e}) → 응답 없음이라 다음 키로 넘어가지 않음")
+            if llm.congested(e):   # 64 · 81절: 503 · 504 · 응답 없음은 키 탓이 아니다. 예비 키로 넘기지 않고 부르는 쪽이 다음 모델로
+                log(f"  {k['name']}: 호출 실패 ({e}) → 혼잡이라 다음 키로 넘어가지 않음")
                 raise
             log(f"  {k['name']}: 호출 실패 ({e})" + (" → 다음 키로" if i + 1 < len(keys) else ""))
             continue
@@ -1345,11 +1367,18 @@ def day_shape(briefing, cands, log=None):
         mode = "normal"
         rule = "drivers는 2개 (많아도 3개), 문단마다 3문장 (많아도 4). 점수 차이가 큰 후보를 억지로 채우지 않는다."
         lo, hi, ov = 2, 3, "3문장"
+    if 0 < len(cands) < lo:
+        # 81절 Q81-2 (12-18 pm): 후보가 최소 문단 수보다 적으면 story_out이 같은 후보 문단을 하나만 남겨 늘 '틀 어긋남'
+        # → 문단 최소 = min(규칙 최소, 후보 수). 후보 1개면 focus처럼 첫 문단 4문장
+        lo, hi = len(cands), max(len(cands), 1)
+        rule = (f"오늘 변수 후보는 {len(cands)}개뿐이다. drivers 첫 문단은 후보 1번을 4문장으로 쓴다. "
+                f"drivers는 {len(cands)}개, 후보 밖의 변수를 억지로 만들지 않는다.")
+        mode += f" (후보 {len(cands)}개 → 문단 최소 {lo})"
     table = spread >= 2.0
     if log:
         log(f"글의 무게: {mode} (지수 최대 {big if big is not None else '모름'}% · 업종 차이 {spread:.2f}%p · "
             f"1번/2번 후보 점수 {lead:.2f}배) · 업종 표 {'넣음' if table else '안 넣음'}")
-    return {"mode": mode, "rule": rule, "min": lo, "max": hi, "overview": ov, "table": table}
+    return {"mode": mode.split(" ")[0], "rule": rule, "min": lo, "max": hi, "overview": ov, "table": table}
 
 
 def story_out(raw, ctx):
@@ -2005,8 +2034,8 @@ def story_compose(day, slot, items, briefing, model=None, log=print, deadline=No
     """재료 → columns 문서 칸 (status 제외). 쓰지 않을 편이면 Skip.
 
     호출: 글 전체 1번 → 걸린 문장만 고쳐 쓰기 최대 2번 → 그래도 남으면 그 문장을 뺀다. 틀이 어긋나면 처음부터 (STORY_REWRITES).
-    호출이 안 되면 STORY_PAUSE_SEC 쉬고 다시, 마감(deadline)과 STORY_WAIT_MIN 안에서만. 키마다 편당 요청 budget번까지.
-    model을 따로 주지 않은 실행은 기본 모델이 모든 키로 안 될 때 쉬기 전에 STORY_FALLBACK으로 한 번 써 본다 (43절 Q41)."""
+    호출이 안 되면 바퀴로 (81절): 기본 모델 1번 → STORY_FALLBACK 1번 → ROUND_GAP_SEC 쉬고 다음 바퀴, 마감(deadline) 안에서만.
+    키마다 편당 요청 budget번까지. model을 따로 주면 그 모델만."""
     if briefing and briefing.get("session") == "closed":
         raise Skip("휴장")
     if not items:
@@ -2048,9 +2077,14 @@ def story_write(ctx, prompt, model=None, log=print, deadline=None, budget=STORY_
         config.LLM_PROVIDER, config.NVIDIA_MODEL = "nvidia", m.split(":", 1)[1]
     config.GEMINI_TEXT_MODEL, config.GEMINI_TEXT_FALLBACK = m, "off"
     keys, main_key = story_keys(), config.GEMINI_API_KEY
-    started, rewrites = time.monotonic(), 0
-    fb = STORY_FALLBACK if not model and config.LLM_PROVIDER != "nvidia" and STORY_FALLBACK != m and not NO_WAIT else None
-    cur, fb_out, main_err = m, False, None   # cur: 지금 쓰는 모델 · fb_out: 예비 모델 상한을 다 씀
+    import transcribe
+    config.GEMINI_CALL_TIMEOUT_SEC, transcribe._client = STORY_TIMEOUT_SEC, None   # 81절: 요청 하나 5분까지만 기다림
+    started, rewrites, rounds = time.monotonic(), 0, 1
+    # 81절: 61절 다시 쓰기(NO_WAIT)도 한 바퀴 = Hydrogen 1 → 3.6 Flash 1 (그전에는 Hydrogen만)
+    fb = STORY_FALLBACK if not model and config.LLM_PROVIDER != "nvidia" and STORY_FALLBACK != m else None
+    if fb and RETRY_FB_CAPS is not None and not any(RETRY_FB_CAPS.values()):
+        fb = None   # 다시 쓰기: 오늘 3.6 Flash 시황 몫을 다 씀
+    cur, fb_out, main_out = m, False, False   # cur: 지금 쓰는 모델 · *_out: 그 모델 상한을 다 씀
 
     def call(prompt, what):
         if cur == m:
@@ -2084,6 +2118,9 @@ def story_write(ctx, prompt, model=None, log=print, deadline=None, budget=STORY_
                 except ValueError as e:   # 고쳐 쓴 글의 틀이 어긋남 → 처음 쓴 글에서 걸린 문장만 뺀다
                     log(f"  {cur}: 고쳐 쓴 글이 틀에 안 맞음 ({e}) → 처음 쓴 글에서 걸린 문장만 뺌")
                     break
+                except llm.LLMError as e:   # 81절: 고쳐 쓰기가 막혀도 다 쓴 글은 버리지 않는다 → 걸린 문장만 뺀다
+                    log(f"  {cur}: 고쳐 쓰기 호출 실패 ({e}) → 처음 쓴 글에서 걸린 문장만 뺌")
+                    break
                 raw, out = raw2, out2
                 found = story_problems(out, ctx)
                 trail.append((f"{turn}번째 고쳐 쓰기 뒤", field_hits(found), ctx.field_n))
@@ -2114,28 +2151,30 @@ def story_write(ctx, prompt, model=None, log=print, deadline=None, budget=STORY_
                     log(f"    문장 뺌 ({' · '.join(pr)}):", x)
                 out = story_ok(story_drop(out, found))
             break
-        except llm.LLMError as e:   # 두 키 모두 안 됨 (한도 · 혼잡) → 예비 모델로 한 번, 그래도 안 되면 쉬었다가 다시
-            if NO_WAIT:   # 61절 다시 쓰기: 한 번만. 다음 기회로 넘긴다
-                config.GEMINI_API_KEY = main_key
-                log(f"  {m}: 호출이 안 됨 ({e}) → 이번 실행은 여기서 끝, 다음 기회로")
-                raise Skip("호출 실패") from e
-            if cur == m and fb and not fb_out and not late():
-                log(f"  {m}: 모든 키로 호출 실패 ({e}) → 쉬기 전에 {fb}로 이 편을 써 봄")
-                cur, main_err = fb, e
-                continue
-            if cur != m:   # 예비 모델도 안 됨 → 기본 모델로 돌아가고, 기다릴지는 기본 모델이 실패한 까닭으로 정한다
-                log(f"  {cur}: 호출 실패 ({e}) → {m}로 돌아감")
+        except llm.LLMError as e:   # 81절 Q81-1: 이 모델이 안 됨 (혼잡 · 모든 키 한도 · 상한) → 이 바퀴의 다음 모델, 다 안 되면 쉬고 다음 바퀴
+            if cur == m:
+                main_out = main_out or isinstance(e, OutOfBudget)
+            else:
                 fb_out = fb_out or isinstance(e, OutOfBudget)
-                cur, e = m, main_err
+            if cur == m and fb and not fb_out and not late():
+                log(f"  {m}: 호출 실패 ({e}) → {'혼잡이라 ' if llm.congested(e) else ''}이 바퀴는 {fb}로")
+                cur = fb
+                continue
+            log(f"  {cur}: 호출 실패 ({e}) → {rounds}번째 바퀴 끝")
+            all_out = main_out and (not fb or fb_out)
             waited = (time.monotonic() - started) / 60
-            if isinstance(e, OutOfBudget) or waited + STORY_PAUSE_SEC / 60 > STORY_WAIT_MIN or late(STORY_PAUSE_SEC):
+            if NO_WAIT or all_out or late(ROUND_GAP_SEC + ROUND_NEED_SEC) or \
+                    (deadline is None and waited + ROUND_GAP_SEC / 60 > STORY_WAIT_MIN):
                 config.GEMINI_API_KEY = main_key
-                why = ("요청 상한" if isinstance(e, OutOfBudget) else "마감 전에 다시 할 시간 없음" if late(STORY_PAUSE_SEC)
-                       else f"{waited:.0f}분 기다림")
-                log(f"  {m}: 호출이 안 됨 ({e}) · {why} → 그 편 건너뜀")
+                why = ("요청 상한" if all_out else "이번 실행은 한 바퀴만 (다음 바퀴는 다음 실행)" if NO_WAIT
+                       else "마감 전에 다음 바퀴를 돌 시간 없음" if deadline is not None else f"{waited:.0f}분 기다림")
+                log(f"  호출이 안 됨 · {why} → 그 편 건너뜀")
                 raise Skip("호출 실패") from e
-            log(f"  {m}: 모든 키로 호출 실패 ({e}) → {STORY_PAUSE_SEC // 60}분 쉬고 다시 (지금까지 {waited:.0f}분)")
-            time.sleep(STORY_PAUSE_SEC)
+            keys.append(keys.pop(0))   # 다음 바퀴는 다른 키부터 (한 키에 몰리지 않게)
+            cur = fb if main_out else m
+            rounds += 1
+            log(f"  {ROUND_GAP_SEC // 60}분 쉬고 {rounds}번째 바퀴 ({cur}부터, 지금까지 {waited:.0f}분)")
+            time.sleep(ROUND_GAP_SEC)
         except ValueError as e:
             rewrites += 1
             # 오류 글에 걸린 제목 · 소제목이 들어 있을 수 있어 뒤 인자로 뺀다
@@ -2144,7 +2183,7 @@ def story_write(ctx, prompt, model=None, log=print, deadline=None, budget=STORY_
                 config.GEMINI_API_KEY = main_key
                 raise Skip("틀 어긋남") from e
     config.GEMINI_API_KEY = main_key
-    log("요청 수: " + " · ".join(f"{k['name']} {k['used']}번" for k in keys)
+    log(f"바퀴 {rounds}번 · " + "요청 수: " + " · ".join(f"{k['name']} {k['used']}번" for k in keys)
         + (" (상한 " + " · ".join("%s %d" % (k["name"], min(budget, k["cap"])) for k in keys) + ", 61절 다시 쓰기)"
            if any("cap" in k for k in keys) else f" (키마다 상한 {budget})")
         + (f" · {fb} " + " · ".join(f"{k['name']} {k['fb']}번" for k in keys) + f" (상한 {STORY_FALLBACK_BUDGET})"
@@ -2376,6 +2415,7 @@ def retry_caps(now, log=print):
             doc(d0 + timedelta(days=dd), slot)
     names = [k["name"] for k in story_keys()]
     used = {n: 0 for n in names}
+    fb_used = {n: 0 for n in names}
     for d in docs.values():
         for t in (d or {}).get("tries") or []:
             try:
@@ -2386,6 +2426,9 @@ def retry_caps(now, log=print):
                 for n, c in (t.get("calls") or {}).items():
                     if n in used:
                         used[n] += int(c or 0)
+                for n, c in (t.get("fb") or {}).items():
+                    if n in fb_used:
+                        fb_used[n] += int(c or 0)
     remaining, guessed = [], []
     for dd in (0, 1):
         day = d0 + timedelta(days=dd)
@@ -2408,12 +2451,18 @@ def retry_caps(now, log=print):
         + (f" − 옛 실행 어림 {guess} ({', '.join(f'{t:%m-%d %H:%M}' for t, _, _ in guessed)})" if guessed else "")
         + f" − 남은 정시 실행 {rest} ({', '.join(f'{t:%H:%M} {STORY_BUDGETS[(s, r)]}' for t, s, r in remaining) or '없음'})"
         + f" − 예비 {RETRY_RESERVE} → " + " · ".join(f"{n} {c}" for n, c in caps.items()) + f" (최대 {RETRY_MAX})")
-    return caps, docs
+    fb_caps = {n: max(0, min(STORY_FALLBACK_BUDGET, STORY_FB_DAY - fb_used[n])) for n in names}
+    log(f"3.6 Flash 몫 (하루 키마다 {STORY_FB_DAY}): " + " · ".join(f"{n} 쓴 것 {fb_used[n]} → {fb_caps[n]}" for n in names)
+        + f" (실행마다 최대 {STORY_FALLBACK_BUDGET})")
+    return caps, fb_caps, docs
 
 
 def retry_targets(now, docs):
-    """다시 쓸 편 [(day, slot)], 오래된 것부터: '호출 실패' skip · 평일 편 · 그 편 마감(08:30 · 18:00) 뒤 · 기한 전."""
+    """다시 쓸 편 [(day, slot, round)]: '호출 실패' skip · 평일 편 · 기한 전, 그리고
+    그 편 마감(08:30 · 18:00) 뒤 (round 2), 또는 오늘 저녁 편의 1차 마감(16:55) 뒤 ~ 2차(17:40) 전 (round 1, 81절).
+    오늘 그 시간대 편(오전이면 am · 오후면 pm)이 먼저, 나머지는 오래된 것부터."""
     found = []
+    today = now.strftime("%Y-%m-%d")
     for dd in (2, 1, 0):
         day = (now - timedelta(days=dd)).strftime("%Y-%m-%d")
         for slot in ("am", "pm"):
@@ -2421,43 +2470,73 @@ def retry_targets(now, docs):
             d = docs[key] if key in docs else existing(key)
             if not d or d.get("status") != "skip" or not str(d.get("reason") or "").startswith("호출 실패") or d.get("kind"):
                 continue
-            until = retry_until(day, slot)
-            if window(day, slot)[1] < now < until:
-                found.append((day, slot))
+            until, end = retry_until(day, slot), window(day, slot)[1]
+            if not now < until:
+                continue
+            if end < now:
+                found.append((day, slot, 2))
+            elif slot == "pm" and day == today and \
+                    end.replace(hour=PM1_END[1], minute=PM1_END[2]) < now < end - timedelta(minutes=WRITE_OPEN_MIN["pm"]):
+                found.append((day, slot, 1))   # 81절: 1차가 혼잡으로 빠짐 → 2차 전에 한 바퀴 (17:15)
+    half = "am" if now.hour < 12 else "pm"
+    found.sort(key=lambda t: not (t[0] == today and t[1] == half))   # sort는 안정 → 나머지는 오래된 것부터 그대로
     return found
+
+
+def published_keys(log=print):
+    """81절 Q81-3: 블로그가 이미 낸 편 key 모음 (gh-pages commentary/published.json + HAND_PUBLISHED).
+    파일은 {"keys": ["2026-12-18-pm", ...]} 또는 {"keys": {"2026-12-18-pm": {...}}}. 못 읽으면 HAND_PUBLISHED만"""
+    keys = set(HAND_PUBLISHED)
+    try:
+        r = requests.get(PUBLISHED_URL, timeout=20)
+        if r.status_code == 200:
+            keys |= {str(k) for k in (r.json().get("keys") or [])}
+        elif r.status_code != 404:
+            log(f"블로그 발행 목록 못 읽음 (HTTP {r.status_code}) → 손으로 낸 편 표만 봄")
+    except (requests.RequestException, ValueError, AttributeError) as e:
+        log(f"블로그 발행 목록 못 읽음 ({type(e).__name__}) → 손으로 낸 편 표만 봄")
+    return keys
 
 
 def retry_once(status, log=print, out=print, stop=None, dry=False, target=None, model=None):
     """61절: '호출 실패'로 빠진 편 하나를 남은 몫 안에서 한 번 다시 쓴다 (round 2, 저장 뒤 블로그 부르기).
     target: (day, slot) — dry 시험에서 정한 편을 다시 써 본다 (지금 상태와 상관없이)."""
-    global RETRY_CAPS, NO_WAIT
+    global RETRY_CAPS, RETRY_FB_CAPS, NO_WAIT
     now = datetime.now(config.KST)
     if stop is not None and now + timedelta(minutes=RETRY_NEED_MIN) > stop:
         log(f"다시 쓰기: {stop:%H:%M}까지 끝낼 시간이 없음 → 안 함")
         return None
-    caps, docs = retry_caps(now, log)
+    caps, fb_caps, docs = retry_caps(now, log)
+    rnd = 2
     if target:
         day, slot = target
     else:
         targets = retry_targets(now, docs)
+        if targets:
+            done = published_keys(log)
+            for d, sl, _ in targets:
+                if f"{d}-{sl}" in done:
+                    log(f"다시 쓰기: {d}-{sl} 은 블로그가 이미 냄 (81절) → 다시 쓰지 않음")
+            targets = [t for t in targets if f"{t[0]}-{t[1]}" not in done]
         if not targets:
             log("다시 쓰기: 다시 쓸 편 없음")
             return None
-        log("다시 쓰기 대상: " + " · ".join(f"{d}-{s}" for d, s in targets) + " → 오래된 편부터 한 편")
-        day, slot = targets[0]
+        log("다시 쓰기 대상: " + " · ".join(f"{d}-{s}" for d, s, _ in targets) + " → 앞에서 한 편")
+        day, slot, rnd = targets[0]
     caps = {n: (c if c >= RETRY_MIN else 0) for n, c in caps.items()}
-    if not any(caps.values()):
+    if not any(caps.values()) and not any(fb_caps.values()):
         if not dry:
-            log(f"다시 쓰기: 몫이 {RETRY_MIN}번 넘게 남은 키가 없음 → 다음 기회로")
+            log(f"다시 쓰기: Hydrogen 몫이 {RETRY_MIN}번 넘게 남은 키도, 3.6 Flash 몫도 없음 → 다음 기회로")
             return None
         caps = {n: RETRY_MIN for n in caps}
         log(f"다시 쓰기 (dry): 몫이 모자라지만 시험이라 키마다 {RETRY_MIN}번으로 해 봄")
-    log(f"다시 쓰기: {day}-{slot} (키마다 상한 {caps}, 한 번만 시도 · 3.6 Flash 안 씀)")
-    RETRY_CAPS, NO_WAIT = caps, True
+    log(f"다시 쓰기: {day}-{slot} {rnd}차 (Hydrogen 키마다 상한 {caps} · 3.6 Flash {fb_caps}, 한 바퀴만"
+        + (" — Hydrogen 몫이 없어 3.6 Flash만" if not any(caps.values()) else "") + ")")
+    RETRY_CAPS, RETRY_FB_CAPS, NO_WAIT = caps, fb_caps, True
     try:
-        return run(day, slot, status, force=True, dry=dry, log=log, out=out, model=model, rnd=2, retry=True)
+        return run(day, slot, status, force=True, dry=dry, log=log, out=out, model=model, rnd=rnd, retry=True)
     finally:
-        RETRY_CAPS, NO_WAIT = None, False
+        RETRY_CAPS, RETRY_FB_CAPS, NO_WAIT = None, None, False
 
 
 def evening_on():

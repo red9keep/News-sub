@@ -50,7 +50,8 @@ def _get_client():
     if _client is None:
         # 대기 상한이 없으면 응답이 안 올 때 워크플로 60분 제한까지 멈춘다 (10-28 증시각도기). 단위는 ms
         _client = genai.Client(api_key=config.GEMINI_API_KEY,
-                               http_options=types.HttpOptions(timeout=config.TRANSCRIBE_TIMEOUT_MIN * 60_000))
+                               http_options=types.HttpOptions(
+                                   timeout=int((config.GEMINI_CALL_TIMEOUT_SEC or config.TRANSCRIBE_TIMEOUT_MIN * 60) * 1000)))
     return _client
 
 

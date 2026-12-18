@@ -82,7 +82,7 @@ permissions:
 jobs:
   write:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60   # 호출이 안 되면 30분까지 기다린다 (예약 실행은 마감 08:30 · 20:40 안에서만)
+    timeout-minutes: 60   # 81절: 안 되면 15분 쉬고 다음 바퀴 (예약 실행은 마감 안에서만, 다시 쓰기 실행은 한 바퀴). 요청 하나 5분까지
     steps:
       - uses: actions/checkout@v4
 

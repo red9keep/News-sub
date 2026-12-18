@@ -91,6 +91,8 @@ MAX_TOTAL_ATTEMPTS = 3     # 누적 실패가 이만큼이면 자동 재시도 �
 # 웹 재수집은 예외
 STALE_HOURS = 24
 TRANSCRIBE_TIMEOUT_MIN = 10  # Gemini 받아쓰기 한 번의 응답 대기 상한. 넘기면 재시도 없이 실패로 두고 다음 실행에서 다시
+# 0이 아니면 Gemini 요청 하나의 응답 대기 상한(초)을 이 값으로 (TRANSCRIBE_TIMEOUT_MIN 대신). 시황 해설이 5분으로 둔다 (81절)
+GEMINI_CALL_TIMEOUT_SEC = 0
 LIVE_SETTLE_MIN = 30       # 라이브가 끝난 뒤 이만큼은 영상 변환 · 자동 자막 생성을 기다린다 (대기로 둠, 실패 아님)
 
 # 새로 등록된 채널(lastRunAt 없음)은 이 시간 안에 지난 예약 시각만 수집 대상으로 본다

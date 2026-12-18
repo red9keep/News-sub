@@ -180,6 +180,12 @@ def timed_out(err):
     return isinstance(getattr(err, "__cause__", None), (_Timeout, requests.RequestException))
 
 
+def congested(err):
+    """LLMError가 서버 쪽 혼잡(5xx · 응답 없음 · 연결 끊김)으로 끝났나. 같은 모델이면 키를 바꿔도 같이 막힌다 (시황 81절)."""
+    c = getattr(err, "__cause__", None)
+    return timed_out(err) or (isinstance(c, _Retry) and c.code >= 500)
+
+
 def generate_json(prompt, log=print, what="", attempts=None, wait_429=True, models=None):
     """prompt → 파싱된 JSON. 실패하면 LLMError.
 
