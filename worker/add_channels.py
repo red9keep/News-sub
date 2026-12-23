@@ -24,10 +24,12 @@ IB_RULE = ("투자은행 공식 채널이다. 전략가 · 이코노미스트 ·
 # 묶음 ib (세 채널 합 하루 5편) · 하루 두 번(07:20 미국 채널 마지막 회차 · 19:00 한국 채널 회차) · 언어 en
 # 3분 이하(발췌 · Shorts)는 받지 않는다 — 골드만삭스 발췌, JP모건 같은 제목 두 번째 편이 모두 Shorts (12-10 피드 확인)
 IB = {"limitGroup": "ib", "times": ["07:20", "19:00"], "language": "en", "count": 10, "minSec": 181, "topicRule": IB_RULE}
+# 12-23 (사용자 결정): 라이크북 TV — 주식책 오디오북, 주 1편(토요일). 블로그가 대본 원문을 쓴다. 시황 해설 재료에서는 뺌
+# 묶음 book (하루 2편) · 하루 한 번 19:00 · 언어 ko · 3분 이하(Shorts)는 받지 않음
+BOOK_RULE = "주식 · 투자 · 트레이딩 책을 소개 · 요약 · 낭독하는 영상은 모두 keep=true. 채널 공지 · 광고 · 투자와 무관한 영상만 keep=false"
 NEW = [
-    {"name": "Morgan Stanley", "url": "https://www.youtube.com/channel/UCz6RzD6KG_hH_oHb2kyW5jQ", **IB},
-    {"name": "Goldman Sachs", "url": "https://www.youtube.com/channel/UCyz6-taovlaOkPsPtK4KNEg", **IB},
-    {"name": "J.P. Morgan Asset Management", "url": "https://www.youtube.com/channel/UCzRipjQYhKGNFdTHNMzNfIQ", **IB},
+    {"name": "라이크북 TV", "url": "https://www.youtube.com/channel/UClPMxhjK_shyu0zRbhHlFuw",
+     "limitGroup": "book", "times": ["19:00"], "language": "ko", "count": 5, "minSec": 181, "topicRule": BOOK_RULE},
 ]
 # 복사하지 않는 필드 (채널마다 다르거나 수집기가 채우는 것)
 NO_COPY = {"name", "url", "playlistId", "lastRunAt", "createdAt", "count", "dayMax", "titleMatch", "required",
