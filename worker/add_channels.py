@@ -26,10 +26,12 @@ IB_RULE = ("투자은행 공식 채널이다. 전략가 · 이코노미스트 ·
 IB = {"limitGroup": "ib", "times": ["07:20", "19:00"], "language": "en", "count": 10, "minSec": 181, "topicRule": IB_RULE}
 # 12-23 (사용자 결정): 라이크북 TV — 주식책 오디오북, 주 1편(토요일). 블로그가 대본 원문을 쓴다. 시황 해설 재료에서는 뺌
 # 묶음 book (하루 2편) · 하루 한 번 19:00 · 언어 ko · 3분 이하(Shorts)는 받지 않음
+# 12-23 같은 날 사용자 결정: 정기 수집은 하지 않는다 — 블로그가 요청할 때만 그 영상 대본을 받아 전달. 그래서 중지(enabled false)로 둔다
 BOOK_RULE = "주식 · 투자 · 트레이딩 책을 소개 · 요약 · 낭독하는 영상은 모두 keep=true. 채널 공지 · 광고 · 투자와 무관한 영상만 keep=false"
 NEW = [
     {"name": "라이크북 TV", "url": "https://www.youtube.com/channel/UClPMxhjK_shyu0zRbhHlFuw",
-     "limitGroup": "book", "times": ["19:00"], "language": "ko", "count": 5, "minSec": 181, "topicRule": BOOK_RULE},
+     "limitGroup": "book", "times": ["19:00"], "language": "ko", "count": 5, "minSec": 181, "topicRule": BOOK_RULE,
+     "enabled": False},
 ]
 # 복사하지 않는 필드 (채널마다 다르거나 수집기가 채우는 것)
 NO_COPY = {"name", "url", "playlistId", "lastRunAt", "createdAt", "count", "dayMax", "titleMatch", "required",
@@ -67,9 +69,15 @@ def add(apply):
             print(f"[건너뜀] {ch['name']}: url이 비어 있음 (--find로 찾아 NEW에 적기)")
             continue
         if ch["name"] in names:
+            if ch.get("enabled") is False:   # 이미 있는 채널을 중지로 (12-23 라이크북 TV)
+                did = next(i for i, c in docs if c.get("name") == ch["name"])
+                print(("[중지] " if apply else "[미리 보기: 중지] ") + ch["name"])
+                if apply:
+                    col.document(did).update({"enabled": False})
+                continue
             print(f"[건너뜀] {ch['name']}: 이미 있음")
             continue
-        data = {**base, **ch, "enabled": True}
+        data = {"enabled": True, **base, **ch}
         print(("[등록] " if apply else "[미리 보기] ") + json.dumps(data, ensure_ascii=False, default=str))
         if apply:
             col.add({**data, "createdAt": firestore.SERVER_TIMESTAMP})
