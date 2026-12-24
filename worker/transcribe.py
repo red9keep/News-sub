@@ -132,11 +132,15 @@ class _ModelGone(TranscribeError):
     """모델 이름이 없거나(404) 종료됨(410). 예비 모델이 있으면 넘어간다"""
 
 
+class _Exhausted(TranscribeError):
+    """재시도를 다 썼는데 혼잡 말고 다른 실패(빈 답 등)가 섞임. 예비 모델이 있으면 넘어간다 (12-24)"""
+
+
 def _with_models(call, log):
-    """받아쓰기 모델을 차례로 쓴다. 429 · 계속된 503 · 모델 없음이면 다음 모델로.
+    """받아쓰기 모델을 차례로 쓴다. 429 · 계속된 503 · 모델 없음 · 재시도를 다 쓴 실패면 다음 모델로.
 
     모두 429면 QuotaExceeded(그 실행의 받아쓰기를 멈춤), 429 · 503만 섞였으면 Busy(실패로 세지 않고 다음 실행),
-    그 밖의 실패는 그대로 올린다."""
+    그 밖의 실패가 섞였으면 그 실패를 올린다 (실패로 셈). 응답 없음(시간 넘김) · 입력 한도 넘음은 넘어가지 않고 바로 올린다."""
     global last_model
     order = models()
     errors_seen = []
@@ -144,7 +148,7 @@ def _with_models(call, log):
         has_next = i + 1 < len(order)
         try:
             text = _with_retries(lambda: call(model), log, has_next=has_next)
-        except (QuotaExceeded, Busy, _ModelGone) as e:
+        except (QuotaExceeded, Busy, _ModelGone, _Exhausted) as e:
             errors_seen.append(e)
             if has_next:
                 log(f"{model} 받아쓰기 안 됨 ({e}) → 예비 모델 {order[i + 1]}로 다시")
@@ -156,7 +160,9 @@ def _with_models(call, log):
         raise errors_seen[-1]
     if all(isinstance(e, (QuotaExceeded, Busy)) for e in errors_seen):
         raise Busy(f"모델 {len(order)}개 모두 한도(429) · 혼잡(503): {errors_seen[-1]}") from errors_seen[-1]
-    raise errors_seen[-1]
+    # 혼잡 · 한도가 아닌 실패가 하나라도 있으면 그것을 올린다 (마지막 모델만 503이었다고 혼잡으로 세지 않게)
+    real = [e for e in errors_seen if not isinstance(e, (QuotaExceeded, Busy))]
+    raise real[-1]
 
 
 STAMP = re.compile(r"\[(\d+(?::\d{1,2}){1,2})\]")
@@ -219,7 +225,8 @@ def _with_retries(call, log, has_next=False):
         except TranscribeError as e:
             last_err = e
             server_only = False
+            log(f"받아쓰기 실패: {e}, 5초 후 재시도 ({attempt}/{config.ATTEMPTS_PER_RUN})")
             time.sleep(5)
     if server_only:
         raise Busy(f"{config.ATTEMPTS_PER_RUN}회 모두 {reasons.explain(last_err)}") from last_err
-    raise TranscribeError(f"{config.ATTEMPTS_PER_RUN}회 시도 실패: {reasons.explain(last_err)}") from last_err
+    raise _Exhausted(f"{config.ATTEMPTS_PER_RUN}회 시도 실패: {reasons.explain(last_err)}") from last_err
