@@ -9,6 +9,7 @@
 import json
 import re
 import time
+from datetime import datetime
 
 import requests
 
@@ -173,6 +174,11 @@ class _Switch(Exception):
 requests_made = 0   # 이 프로세스에서 보낸 요청 수 (재시도 포함). 시황 해설이 편당 호출 상한을 셀 때 쓴다
 responses = {}      # 실패 응답 코드 → 받은 수 (429 · 503 등). 시황 해설 61절 Q56: 503(혼잡) · 429(한도) 나누기
 timeouts_total = 0  # 응답 없음 · 연결 끊김 수 (시황 해설 64절 Q58: 이 때문에 마감을 넘긴 편도 '호출 실패'로 적는다)
+# 시황 83절 Q83-4: 혼잡(5xx · 응답 없음 · 연결 끊김)으로 끝난 요청 수. Google 한도에 들지 않으므로 시황 해설이 키 몫에서 뺀다
+congested_made = 0
+# 시황 83절 Q83-3: 요청마다 한 줄 {"at": 보낸 시각 HH:MM:SS, "model", "code", "sec": 답 · 오류가 돌아오기까지 초}.
+# code = 200(답 받음) · 429 · 503 같은 오류 코드 · "timeout"(응답 없음 · 연결 끊김) · "json"(답은 왔는데 JSON이 깨짐)
+request_log = []
 
 
 def timed_out(err):
@@ -196,7 +202,7 @@ def generate_json(prompt, log=print, what="", attempts=None, wait_429=True, mode
     if config.LLM_PROVIDER == "nvidia":
         _last_model = ""
         data = _generate_with(lambda p: _call_nvidia(p, log=log), prompt, log, what, has_next=False,
-                              attempts=attempts, wait_429=wait_429)
+                              attempts=attempts, wait_429=wait_429, model=f"nvidia:{config.NVIDIA_MODEL}")
         _last_model = f"nvidia:{config.NVIDIA_MODEL}"
         return data
     if not config.GEMINI_API_KEY:
@@ -206,7 +212,7 @@ def generate_json(prompt, log=print, what="", attempts=None, wait_429=True, mode
         has_next = i + 1 < len(models)
         try:
             data = _generate_with(lambda p, m=model: _call_gemini(p, m), prompt, log, what, has_next,
-                                  attempts=attempts, wait_429=wait_429)
+                                  attempts=attempts, wait_429=wait_429, model=model)
         except _Switch as e:
             log(f"{model} 실패 ({e}) → 예비 모델 {models[i + 1]}로 다시 ({what})")
             continue
@@ -215,19 +221,32 @@ def generate_json(prompt, log=print, what="", attempts=None, wait_429=True, mode
     raise LLMError("모든 모델 실패")  # _Switch는 다음 모델이 있을 때만 나므로 여기 오지 않는다
 
 
-def _generate_with(call, prompt, log, what, has_next, attempts=None, wait_429=True):
+def _generate_with(call, prompt, log, what, has_next, attempts=None, wait_429=True, model=""):
     """한 모델로 재시도하며 JSON을 받는다. has_next면 404 · 429 · 5xx 두 번째에 _Switch."""
-    global requests_made, timeouts_total
+    global requests_made, timeouts_total, congested_made
     last = None
     timeouts = 0
     limit = attempts or ATTEMPTS
     for attempt in range(1, limit + 1):
         _wait_turn()
         requests_made += 1
+        sent, at = time.monotonic(), datetime.now(config.KST).strftime("%H:%M:%S")
+
+        def note(code):   # 시황 83절 Q83-3: 이 요청이 어떻게 · 몇 초 만에 끝났나
+            request_log.append({"at": at, "model": model, "code": code, "sec": round(time.monotonic() - sent)})
         try:
-            return _extract_json(call(prompt))
+            text = call(prompt)
+            try:
+                data = _extract_json(text)
+            except (ValueError, TypeError):
+                note("json")
+                raise
+            note(200)
+            return data
         except _Retry as e:
             last = e
+            note(e.code)
+            congested_made += e.code >= 500
             responses[e.code] = responses.get(e.code, 0) + 1
             if has_next and (e.code in (404, 429) or (e.code in (500, 502, 503, 504) and attempt >= 2)):
                 raise _Switch(reasons.explain(e)) from e
@@ -248,6 +267,8 @@ def _generate_with(call, prompt, log, what, has_next, attempts=None, wait_429=Tr
             last = e  # 깨진 JSON이면 한 번 더
         except (_Timeout, requests.RequestException) as e:
             last = e
+            note("timeout")
+            congested_made += 1
             timeouts += 1
             timeouts_total += 1
             log(f"{reasons.explain(e)} ({what} {attempt}/{ATTEMPTS})")
